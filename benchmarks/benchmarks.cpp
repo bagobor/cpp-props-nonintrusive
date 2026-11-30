@@ -7,10 +7,13 @@
 //
 // "Cached" means the property was looked up once, outside the loop.
 // "ByName" means every iteration looks it up by name first.
+// "Ref" means the object is a props::object_ref: its class is known only at
+// run time. "Any" means the value travels as a std::any.
 #include <props/props.h>
 
 #include <benchmark/benchmark.h>
 
+#include <any>
 #include <functional>
 #include <string>
 #include <unordered_map>
@@ -58,7 +61,7 @@ const std::unordered_map<std::string, Accessor>& table() {
 void register_props() {
     static const bool done = [] {
         props::registry::class_<Base>().prop("base_value", &Base::base_value);
-        props::registry::class_<Object>()
+        props::registry::class_<Object>("Object")
             .base<Base>()
             .prop("value", &Object::value)
             .prop("ratio", &Object::ratio)
@@ -166,6 +169,43 @@ void Get_Props_Cached_AsString(benchmark::State& state) {
 }
 BENCHMARK(Get_Props_Cached_AsString);
 
+void Get_Props_Ref_Cached(benchmark::State& state) {
+    register_props();
+    Object o;
+    const props::object_ref ref = props::registry::find("Object").bind(static_cast<void*>(&o));
+    const props::property& p = ref.type().get("value");
+    for (auto _ : state) {
+        int v = p.get<int>(ref);
+        benchmark::DoNotOptimize(v);
+    }
+}
+BENCHMARK(Get_Props_Ref_Cached);
+
+void Get_Props_Ref_ByName(benchmark::State& state) {
+    register_props();
+    Object o;
+    const props::object_ref ref = props::registry::find("Object").bind(static_cast<void*>(&o));
+    for (auto _ : state) {
+        int v = ref.get<int>("value");
+        benchmark::DoNotOptimize(v);
+    }
+}
+BENCHMARK(Get_Props_Ref_ByName);
+
+// The value comes back in a std::any and is taken out of it again, which is
+// what EnTT's get does with its meta_any.
+void Get_Props_Any_Cached(benchmark::State& state) {
+    register_props();
+    Object o;
+    const props::object_ref ref = props::registry::find("Object").bind(static_cast<void*>(&o));
+    const props::property& p = ref.type().get("value");
+    for (auto _ : state) {
+        int v = std::any_cast<int>(p.get_any(ref));
+        benchmark::DoNotOptimize(v);
+    }
+}
+BENCHMARK(Get_Props_Any_Cached);
+
 #ifdef PROPS_BENCHMARK_ENTT
 void Get_EnTT_Cached(benchmark::State& state) {
     register_entt();
@@ -251,6 +291,34 @@ void Set_Props_Cached_FromString(benchmark::State& state) {
 }
 BENCHMARK(Set_Props_Cached_FromString);
 
+void Set_Props_Ref_Cached(benchmark::State& state) {
+    register_props();
+    Object o;
+    const props::object_ref ref = props::registry::find("Object").bind(static_cast<void*>(&o));
+    const props::property& p = ref.type().get("value");
+    int i = 0;
+    for (auto _ : state) {
+        bool ok = p.set(ref, ++i);
+        benchmark::DoNotOptimize(ok);
+        benchmark::DoNotOptimize(o);
+    }
+}
+BENCHMARK(Set_Props_Ref_Cached);
+
+void Set_Props_Any_Cached(benchmark::State& state) {
+    register_props();
+    Object o;
+    const props::object_ref ref = props::registry::find("Object").bind(static_cast<void*>(&o));
+    const props::property& p = ref.type().get("value");
+    int i = 0;
+    for (auto _ : state) {
+        bool ok = p.set_any(ref, std::any(++i));
+        benchmark::DoNotOptimize(ok);
+        benchmark::DoNotOptimize(o);
+    }
+}
+BENCHMARK(Set_Props_Any_Cached);
+
 #ifdef PROPS_BENCHMARK_ENTT
 void Set_EnTT_Cached(benchmark::State& state) {
     register_entt();
@@ -295,6 +363,27 @@ void Lookup_EnTT(benchmark::State& state) {
     }
 }
 BENCHMARK(Lookup_EnTT);
+#endif
+
+// Finding a class by the name it was registered under.
+void Lookup_Props_Class(benchmark::State& state) {
+    register_props();
+    for (auto _ : state) {
+        props::class_info type = props::registry::find("Object");
+        benchmark::DoNotOptimize(type);
+    }
+}
+BENCHMARK(Lookup_Props_Class);
+
+#ifdef PROPS_BENCHMARK_ENTT
+void Lookup_EnTT_Class(benchmark::State& state) {
+    register_entt();
+    for (auto _ : state) {
+        entt::meta_type type = entt::resolve("Object"_hs);
+        benchmark::DoNotOptimize(type);
+    }
+}
+BENCHMARK(Lookup_EnTT_Class);
 #endif
 
 // Visits all ten properties of Object, the nine it registered and one of Base.

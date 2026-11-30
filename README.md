@@ -175,21 +175,26 @@ _Benchmarks:_
 
 Reading and writing one `int` member, compared with plain member access, a hand-written `unordered_map` + `std::function` table, and `entt::meta` from EnTT 3.14.
 
-Sample results (Apple M5, Apple Clang 21, `-O3`, CPU time per operation, median of seven runs):
+Sample results (Apple M5, Apple Clang 21, `-O3`, CPU time per operation, median of seven repetitions):
 
 | Operation | Direct | Table | Props | EnTT |
 | --- | ---: | ---: | ---: | ---: |
-| Get, property looked up once | 0.4 ns | 1.0 ns | 2.3 ns | 32 ns |
-| Get, looked up by name each time | | 9 ns | 12 ns | 39 ns |
-| Set, property looked up once | 0.3 ns | 0.9 ns | 2.6 ns | 52 ns |
-| Set, looked up by name each time | | | 12 ns | |
-| Lookup by name only | | | 8 ns | 8 ns |
-| Get a base-class property, looked up once | | | 4.8 ns | |
-| Get an `int` as `std::string` | | | 5.7 ns | |
-| Set an `int` from `std::string` | | | 10 ns | |
-| `for_each` over 10 properties | | | 14 ns | |
+| Get, property looked up once | 0.3 ns | 0.8 ns | 2.1 ns | 30 ns |
+| Get, looked up by name each time | | 7 ns | 11 ns | 37 ns |
+| Set, property looked up once | 0.2 ns | 0.7 ns | 2.1 ns | 49 ns |
+| Set, looked up by name each time | | | 10 ns | |
+| Lookup of a property by name | | | 8 ns | 7 ns |
+| Lookup of a class by name | | | 5.6 ns | 13 ns |
+| Get through an `object_ref`, looked up once | | | 2.6 ns | |
+| Set through an `object_ref`, looked up once | | | 2.8 ns | |
+| Get as `std::any`, looked up once | | | 4.1 ns | |
+| Set from `std::any`, looked up once | | | 5.2 ns | |
+| Get a base-class property, looked up once | | | 5.4 ns | |
+| Get an `int` as `std::string` | | | 6.5 ns | |
+| Set an `int` from `std::string` | | | 11 ns | |
+| `for_each` over 10 properties | | | 12 ns | |
 
-An empty cell was not measured. Other programs were running on the laptop during the measurement and repeated runs differ by up to a quarter, so read the figures as rough proportions. The EnTT side uses the documented calls and has not been tuned. [benchmarks/README.md](benchmarks/README.md) has every benchmark, what the numbers mean, and how to run them yourself.
+An empty cell was not measured. EnTT's get and set always pass the value in its type-erased `meta_any`, so the `std::any` rows are the closest comparison to the EnTT column. Other programs were running on the laptop during the measurement and repeated passes differ by up to a quarter, so read the figures as rough proportions. The EnTT side uses the documented calls and has not been tuned. [benchmarks/README.md](benchmarks/README.md) has every benchmark, what the numbers mean, and how to run them yourself.
 
 _Layout:_
 
