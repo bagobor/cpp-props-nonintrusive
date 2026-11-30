@@ -71,3 +71,18 @@ jobs:
           cmake -S tests/package -B build/package -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/props-install"
           cmake --build build/package
           ./build/package/props-package-check
+
+  benchmarks:
+    name: Benchmarks build and smoke run
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build
+        run: |
+          cmake --preset bench
+          cmake --build --preset bench
+
+      # Checks that every benchmark runs. Timings from a shared runner mean nothing.
+      - name: Run briefly
+        run: ./build/bench/benchmarks/props-benchmarks --benchmark_min_time=0.01s
