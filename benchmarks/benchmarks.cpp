@@ -78,8 +78,10 @@ using namespace entt::literals;
 
 void register_entt() {
     static const bool done = [] {
+        entt::meta<Base>().type("Base"_hs).data<&Base::base_value>("base_value"_hs);
         entt::meta<Object>()
             .type("Object"_hs)
+            .base<Base>()
             .data<&Object::value>("value"_hs)
             .data<&Object::ratio>("ratio"_hs)
             .data<&Object::name>("name"_hs)
@@ -261,6 +263,18 @@ void Get_EnTT_ByName(benchmark::State& state) {
     }
 }
 BENCHMARK(Get_EnTT_ByName);
+
+// The data member belongs to Base and is found and read through Object.
+void Get_EnTT_Cached_Inherited(benchmark::State& state) {
+    register_entt();
+    Object o;
+    const entt::meta_data data = entt::resolve<Object>().data("base_value"_hs);
+    for (auto _ : state) {
+        int v = data.get(o).cast<int>();
+        benchmark::DoNotOptimize(v);
+    }
+}
+BENCHMARK(Get_EnTT_Cached_Inherited);
 #endif
 
 // ---------------------------------------------------------------- set int
@@ -379,6 +393,18 @@ void Set_EnTT_Cached(benchmark::State& state) {
     }
 }
 BENCHMARK(Set_EnTT_Cached);
+
+void Set_EnTT_ByName(benchmark::State& state) {
+    register_entt();
+    Object o;
+    int i = 0;
+    for (auto _ : state) {
+        bool ok = entt::resolve<Object>().data("value"_hs).set(o, ++i);
+        benchmark::DoNotOptimize(ok);
+        benchmark::DoNotOptimize(o);
+    }
+}
+BENCHMARK(Set_EnTT_ByName);
 #endif
 
 // ------------------------------------------------------- lookup and visit
@@ -433,6 +459,27 @@ void Lookup_EnTT(benchmark::State& state) {
     }
 }
 BENCHMARK(Lookup_EnTT);
+
+// The name is hashed when the program runs, as for a name read from a file.
+void Lookup_EnTT_RuntimeName(benchmark::State& state) {
+    register_entt();
+    std::string name = "value";
+    for (auto _ : state) {
+        benchmark::DoNotOptimize(name);
+        entt::meta_data data = entt::resolve<Object>().data(entt::hashed_string{name.c_str()});
+        benchmark::DoNotOptimize(data);
+    }
+}
+BENCHMARK(Lookup_EnTT_RuntimeName);
+
+void Lookup_EnTT_Missing(benchmark::State& state) {
+    register_entt();
+    for (auto _ : state) {
+        entt::meta_data data = entt::resolve<Object>().data("no_such_property"_hs);
+        benchmark::DoNotOptimize(data);
+    }
+}
+BENCHMARK(Lookup_EnTT_Missing);
 #endif
 
 // Finding a class by the name it was registered under.
@@ -466,5 +513,21 @@ void ForEach_Props(benchmark::State& state) {
     }
 }
 BENCHMARK(ForEach_Props);
+
+#ifdef PROPS_BENCHMARK_ENTT
+// The same ten: the data members of Object, then those of its base.
+void ForEach_EnTT(benchmark::State& state) {
+    register_entt();
+    for (auto _ : state) {
+        int count = 0;
+        const entt::meta_type type = entt::resolve<Object>();
+        for (auto&& item : type.data()) { (void)item; ++count; }
+        for (auto&& base : type.base())
+            for (auto&& item : base.second.data()) { (void)item; ++count; }
+        benchmark::DoNotOptimize(count);
+    }
+}
+BENCHMARK(ForEach_EnTT);
+#endif
 
 } // namespace
