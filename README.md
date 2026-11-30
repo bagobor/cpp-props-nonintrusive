@@ -30,7 +30,7 @@ And here we are ...
 
 _Example:_
 ```c++
-class A : public props_auto_reg<A>{
+class A : public base_a, public props_auto_reg<A>{
 public:
 	static void reg(){
 		registry::class_<A>()
@@ -77,3 +77,24 @@ const property& pb = registry::get<A>("bvalue");
 pb.set(&a, 5);
 int bv = pb.get<A, int>(&a);
 ```
+
+_Behaviour:_
+
+- `registry::get` returns an empty property when the class or the name is not registered. It tests false: `if (!p) return;`.
+- `set` returns `true` only when the value was written. It returns `false`, and changes nothing, for an empty or read-only property, a wrong owner type, or a value that does not convert without loss (`2.9` or `"abc"` into an `int`, `-1` into an `unsigned`).
+- `get<T, V>` returns a value-initialised `V` on failure. `try_get(owner, out)` reports the failure instead.
+- A value of a different type is converted through text. Numbers round-trip exactly, `bool` reads `1`/`0`/`true`/`false`, and `char` properties are one character of text, so `set(&a, 65)` on a `char` fails.
+- Members and accessors inherited from a base class can be registered on the derived class. Properties registered on a base class are not yet found through the derived class.
+- `property` cannot be copied. Keep the reference: `const property& p = registry::get<A>("value");`.
+
+_Build:_
+
+Needs C++17. `props.h` is the whole library.
+
+```sh
+cmake -S . -B build
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+The Visual Studio 2015 project files predate this and need a C++17 toolset.

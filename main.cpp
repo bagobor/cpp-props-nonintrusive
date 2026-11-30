@@ -11,8 +11,8 @@ struct base_a {
 template<class T>
 struct props_auto_reg {
 public:
-	typedef typename T _owner;
-	props_auto_reg() { auto_reg; }
+	typedef T _owner;
+	props_auto_reg() { (void)&auto_reg; }
 private:
 	struct type_registrator {
 		type_registrator() {
@@ -24,9 +24,9 @@ private:
 };
 
 template<class T>
-typename const props_auto_reg<T>::type_registrator props_auto_reg<T>::auto_reg;
+const typename props_auto_reg<T>::type_registrator props_auto_reg<T>::auto_reg;
 
-class A : public props_auto_reg<A>{
+class A : public base_a, public props_auto_reg<A>{
 public:
 	static void reg(){
 		registry::class_<A>()
@@ -38,7 +38,7 @@ public:
 			.prop("dvalue", &A::dvalue, true)
 			.prop("const_value", &A::const_value);
 	}
-	A() :value(-1), const_value(10.0f){
+	A() :uval(0), value(-1), bvalue(0), cvalue(0), dvalue(0), const_value(10.0f){
 	}
 	
 private:
@@ -64,9 +64,6 @@ void test_props()
 {
 	//const property& p = registry::get<A>("value");
 	auto& p = registry::get<A>("value");
-	auto& up = registry::get<A>("uval");
-
-	auto class_reg = registry::class_<A>();
 
 	if (!p) return;
 
@@ -76,14 +73,17 @@ void test_props()
 
 	std::string svalue = p.get<A, std::string>(&a);
 	int ivalue = p.get<A, int>(&a);
+	std::cout << "value: " << svalue << " / " << ivalue << std::endl;
 
 	const property& pc = registry::get<A>("const_value");
 	if (!pc) return;
 	float const_value = pc.get<A, float>(&a);
+	std::cout << "const_value: " << const_value << std::endl;
 
 	const property& pb = registry::get<A>("bvalue");
 	pb.set(&a, 5);
 	int bv = pb.get<A, int>(&a);
+	std::cout << "bvalue: " << bv << std::endl;
 
 	registry::Clear();
 }
