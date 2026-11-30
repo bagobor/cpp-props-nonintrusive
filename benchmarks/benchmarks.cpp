@@ -169,6 +169,40 @@ void Get_Props_Cached_AsString(benchmark::State& state) {
 }
 BENCHMARK(Get_Props_Cached_AsString);
 
+// A typed_property: owner and value type were checked when it was made.
+void Get_Props_Typed(benchmark::State& state) {
+    register_props();
+    Object o;
+    const props::typed_property<Object, int> p = props::registry::get<Object, int>("value");
+    for (auto _ : state) {
+        int v = p.get(&o);
+        benchmark::DoNotOptimize(v);
+    }
+}
+BENCHMARK(Get_Props_Typed);
+
+void Get_Props_Typed_Inherited(benchmark::State& state) {
+    register_props();
+    Object o;
+    const props::typed_property<Object, int> p = props::registry::get<Object, int>("base_value");
+    for (auto _ : state) {
+        int v = p.get(&o);
+        benchmark::DoNotOptimize(v);
+    }
+}
+BENCHMARK(Get_Props_Typed_Inherited);
+
+void Get_Props_ByHashedName(benchmark::State& state) {
+    register_props();
+    using namespace props::literals;
+    Object o;
+    for (auto _ : state) {
+        int v = props::registry::get<Object>("value"_name).get<Object, int>(&o);
+        benchmark::DoNotOptimize(v);
+    }
+}
+BENCHMARK(Get_Props_ByHashedName);
+
 void Get_Props_Ref_Cached(benchmark::State& state) {
     register_props();
     Object o;
@@ -291,6 +325,19 @@ void Set_Props_Cached_FromString(benchmark::State& state) {
 }
 BENCHMARK(Set_Props_Cached_FromString);
 
+void Set_Props_Typed(benchmark::State& state) {
+    register_props();
+    Object o;
+    const props::typed_property<Object, int> p = props::registry::get<Object, int>("value");
+    int i = 0;
+    for (auto _ : state) {
+        bool ok = p.set(&o, ++i);
+        benchmark::DoNotOptimize(ok);
+        benchmark::DoNotOptimize(o);
+    }
+}
+BENCHMARK(Set_Props_Typed);
+
 void Set_Props_Ref_Cached(benchmark::State& state) {
     register_props();
     Object o;
@@ -344,6 +391,29 @@ void Lookup_Props(benchmark::State& state) {
     }
 }
 BENCHMARK(Lookup_Props);
+
+// The name is not known to the compiler, so nothing about it can be worked out in advance.
+void Lookup_Props_RuntimeName(benchmark::State& state) {
+    register_props();
+    std::string name = "value";
+    for (auto _ : state) {
+        benchmark::DoNotOptimize(name);
+        const props::property* p = &props::registry::get<Object>(name);
+        benchmark::DoNotOptimize(p);
+    }
+}
+BENCHMARK(Lookup_Props_RuntimeName);
+
+// The hash of the name is computed by the compiler.
+void Lookup_Props_HashedName(benchmark::State& state) {
+    register_props();
+    using namespace props::literals;
+    for (auto _ : state) {
+        const props::property* p = &props::registry::get<Object>("value"_name);
+        benchmark::DoNotOptimize(p);
+    }
+}
+BENCHMARK(Lookup_Props_HashedName);
 
 void Lookup_Props_Missing(benchmark::State& state) {
     register_props();

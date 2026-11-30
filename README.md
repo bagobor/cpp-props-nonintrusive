@@ -94,6 +94,30 @@ _Behaviour:_
 - `props::registry::get` takes the name as a string literal, a `std::string` or a `std::string_view`.
 - `property` cannot be copied. Keep the reference: `const props::property& p = props::registry::get<A>("value");`.
 
+_Faster access:_
+
+`registry::get<A>("value")` hashes the name on every call, and `p.get<A, int>(&a)` checks both types on every call. Two additions move that work out of the loop.
+
+```c++
+using namespace props::literals;
+
+// The name is hashed when the program is compiled.
+const props::property& p = props::registry::get<A>("value"_name);
+
+// The class and the value type are checked once, here.
+props::typed_property<A, int> value = props::registry::get<A, int>("value");
+if (!value) return;
+
+int v = value.get(&a);
+value.set(&a, v + 1);
+```
+
+- `"value"_name` is a `props::hashed_name`. `registry::get` and `class_info::get` accept one in place of the name. `props::hashed_name(text)` makes one from text known only at run time, to hash a name once and look it up many times.
+- `registry::get<A, V>(name)` returns a `props::typed_property<A, V>`. It tests false when the name is not registered or `V` is not exactly the property's value type; nothing is converted.
+- `get` returns a value-initialised `V` and `set` returns `false` for an empty one, a null owner or a read-only property.
+- It works for a property of a base class, and remembers the way from `A` to that base.
+- It holds a few pointers, is cheap to copy, and is valid for as long as the `property` it was made from.
+
 _Without the class at compile time:_
 
 A class can be registered under a name and found by it later. An object and its class travel together as a `props::object_ref`, and a value as a `std::any`, so an editor, a console or a loader needs no code written for a particular class.
@@ -180,16 +204,21 @@ Sample results (Apple M5, Apple Clang 21, `-O3`, CPU time per operation, median 
 | Operation | Direct | Table | Props | EnTT |
 | --- | ---: | ---: | ---: | ---: |
 | Get, property looked up once | 0.3 ns | 0.8 ns | 2.1 ns | 30 ns |
+| Get through a `typed_property` | | | 1.1 ns | |
 | Get, looked up by name each time | | 7 ns | 7 ns | 37 ns |
+| Get, looked up by `"x"_name` each time | | | 6 ns | |
 | Set, property looked up once | 0.2 ns | 0.7 ns | 2.1 ns | 49 ns |
+| Set through a `typed_property` | | | 1.4 ns | |
 | Set, looked up by name each time | | | 7 ns | |
 | Lookup of a property by name | | | 5 ns | 7 ns |
+| Lookup of a property by `"x"_name` | | | 4 ns | |
 | Lookup of a class by name | | | 5.6 ns | 13 ns |
 | Get through an `object_ref`, looked up once | | | 2.6 ns | |
 | Set through an `object_ref`, looked up once | | | 2.8 ns | |
 | Get as `std::any`, looked up once | | | 4.1 ns | |
 | Set from `std::any`, looked up once | | | 5.2 ns | |
 | Get a base-class property, looked up once | | | 5.4 ns | |
+| Get a base-class property through a `typed_property` | | | 1.8 ns | |
 | Get an `int` as `std::string` | | | 6.5 ns | |
 | Set an `int` from `std::string` | | | 11 ns | |
 | `for_each` over 10 properties | | | 12 ns | |
