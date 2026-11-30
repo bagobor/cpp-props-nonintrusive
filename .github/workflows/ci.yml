@@ -19,15 +19,27 @@ jobs:
           - name: Linux GCC
             os: ubuntu-latest
             cxx: g++
+            preset: dev
           - name: Linux Clang
             os: ubuntu-latest
             cxx: clang++
+            preset: dev
+          - name: Linux GCC sanitizers
+            os: ubuntu-latest
+            cxx: g++
+            preset: asan
+          - name: Linux Clang C++20
+            os: ubuntu-latest
+            cxx: clang++
+            preset: cxx20
           - name: macOS Clang
             os: macos-latest
             cxx: clang++
+            preset: dev
           - name: Windows MSVC
             os: windows-latest
             cxx: ""
+            preset: dev
     steps:
       - uses: actions/checkout@v4
 
@@ -35,10 +47,27 @@ jobs:
         shell: bash
         run: |
           if [ -n "${{ matrix.cxx }}" ]; then export CXX="${{ matrix.cxx }}"; fi
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+          cmake --preset ${{ matrix.preset }}
 
       - name: Build
-        run: cmake --build build --config Debug
+        run: cmake --build --preset ${{ matrix.preset }}
 
       - name: Test
-        run: ctest --test-dir build -C Debug --output-on-failure
+        run: ctest --preset ${{ matrix.preset }}
+
+  package:
+    name: Install and find_package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install props
+        run: |
+          cmake --preset dev -DPROPS_BUILD_TESTS=OFF -DPROPS_BUILD_EXAMPLES=OFF
+          cmake --install build/dev --prefix "$RUNNER_TEMP/props-install"
+
+      - name: Build and run a project that uses the installed package
+        run: |
+          cmake -S tests/package -B build/package -DCMAKE_PREFIX_PATH="$RUNNER_TEMP/props-install"
+          cmake --build build/package
+          ./build/package/props-package-check

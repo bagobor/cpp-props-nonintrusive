@@ -1,10 +1,11 @@
 // Self-checking tests. No framework: each CHECK prints on failure and the
 // process exits non-zero if any failed.
-#include "../props.h"
+#include <props/props.h>
 
 #include <iostream>
 #include <string>
 #include <type_traits>
+#include <vector>
 
 using props::property;
 using props::registry;
@@ -64,6 +65,17 @@ struct Puppy : Dog {
 };
 
 struct Stray : Animal {}; // derived, but never registered
+
+// Registers itself before main() through props::auto_register.
+struct Auto : props::auto_register<Auto> {
+    int n = 0;
+    static int reg_calls;
+    static void reg() {
+        ++reg_calls;
+        registry::class_<Auto>().prop("n", &Auto::n);
+    }
+};
+int Auto::reg_calls = 0;
 
 static void register_types() {
     registry::class_<Animal>()
@@ -190,6 +202,40 @@ static void test_base_class_properties() {
     CHECK(!registry::get<Dog>("tricks").set(&a, 1));
 }
 
+static void test_for_each() {
+    std::vector<std::string> names;
+    const std::type_info* name_owner = nullptr;
+    registry::for_each<Puppy>([&](const property& p) {
+        names.push_back(p.name);
+        if (p.name == "name") name_owner = &p.owner_type;
+    });
+    // own first, then each base in turn; "name" is reported once, from Dog
+    const std::vector<std::string> expected = { "age_weeks", "name", "tricks", "legs", "sound", "tag" };
+    CHECK(names == expected);
+    CHECK(name_owner && *name_owner == typeid(Dog));
+
+    // every property it reports is usable through the class it was asked about
+    Puppy p;
+    int usable = 0;
+    registry::for_each<Puppy>([&](const property& prop) {
+        if (!prop.get<Puppy, std::string>(&p).empty()) ++usable;
+    });
+    CHECK(usable == 6);
+
+    int count = 0;
+    registry::for_each<Stray>([&](const property&) { ++count; });
+    CHECK(count == 0);
+}
+
+static void test_auto_register() {
+    CHECK(Auto::reg_calls == 1); // ran before main, once
+    Auto a;
+    Auto b;
+    CHECK(Auto::reg_calls == 1);
+    CHECK(registry::get<Auto>("n").set(&a, 3));
+    CHECK(a.n == 3 && b.n == 0);
+}
+
 static void test_wrong_owner_is_rejected() {
     Point p;
     CHECK(!registry::get<S>("i").set(&p, 1));
@@ -293,6 +339,8 @@ int main() {
     test_same_type_roundtrip();
     test_inherited_member();
     test_base_class_properties();
+    test_for_each();
+    test_auto_register();
     test_wrong_owner_is_rejected();
     test_cross_type_numeric();
     test_bool_and_char();

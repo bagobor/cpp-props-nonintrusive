@@ -11,6 +11,7 @@
 #include <map>
 #include <memory>
 #include <ostream>
+#include <set>
 #include <sstream>
 #include <string>
 #include <type_traits>
@@ -330,6 +331,19 @@ namespace aux {
 		return nullptr;
 	}
 
+	// Calls fn(const property&) for each property of `rec`, then for those of
+	// its base classes. `seen` holds the names already visited, so a name is
+	// reported once, from the most derived class that registered it.
+	template<class F>
+	void visit_properties(const class_record_t& rec, std::set<std::string>& seen, F& fn) {
+		for (const auto& entry : rec.properties) {
+			if (seen.insert(entry.first).second) fn(*entry.second);
+		}
+		for (const class_record_t::base_t& b : rec.base_classes) {
+			visit_properties(*b.record, seen, fn);
+		}
+	}
+
 	// Finds a property by name in `rec`, then in its base classes in the order
 	// they were registered. Returns null when there is none.
 	inline const property* find_property(const class_record_t& rec, const std::string& name) {
@@ -569,8 +583,43 @@ struct registry {
 		return p ? *p : class_record_t::empty_property();
 	}
 
+	// Calls fn(const property&) for every property get<T> can find: T's own in
+	// name order, then those of its base classes in the order the bases were
+	// registered. A name T registered hides the same name in a base. Does
+	// nothing when T is not registered.
+	template<class T, class F>
+	static void for_each(F&& fn) {
+		const class_record_t* rec = aux::find_record(typeid(T));
+		if (!rec) return;
+		std::set<std::string> seen;
+		aux::visit_properties(*rec, seen, fn);
+	}
+
 	// Removes every registered class. References returned by get() before this call are no longer valid.
 	static void Clear() { aux::types().clear(); }
 };
+
+// Registers T's properties before main() by calling the static T::reg().
+// Derive from it:
+//
+//     class A : public props::auto_register<A> {
+//     public:
+//         static void reg() { props::registry::class_<A>().prop("x", &A::x); }
+//     };
+//
+// The call is made only in a program that constructs an A somewhere.
+template<class T>
+struct auto_register {
+	auto_register() { (void)&instance; }
+private:
+	struct registrator {
+		registrator() { T::reg(); }
+	};
+
+	static const registrator instance;
+};
+
+template<class T>
+const typename auto_register<T>::registrator auto_register<T>::instance;
 
 } // namespace props
