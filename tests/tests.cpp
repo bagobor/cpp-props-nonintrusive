@@ -5,6 +5,7 @@
 #include <iostream>
 #include <string>
 #include <type_traits>
+#include <string_view>
 #include <vector>
 
 using props::property;
@@ -202,6 +203,79 @@ static void test_base_class_properties() {
     CHECK(!registry::get<Dog>("tricks").set(&a, 1));
 }
 
+// A diamond without virtual bases: Top is reached through Left and through Right.
+struct Top { int t = 1; };
+struct Left : Top { int l = 2; };
+struct Right : Top { int r = 3; };
+struct Bottom : Left, Right { int b = 4; };
+
+// A chain of classes deeper than for_each keeps without allocating.
+template <int N>
+struct Chain : Chain<N - 1> { int own = N; };
+template <>
+struct Chain<0> { int own = 0; int shared = -1; };
+
+template <int N>
+static void register_chain() {
+    if constexpr (N == 0) {
+        registry::class_<Chain<0>>().prop("level0", &Chain<0>::own).prop("shared", &Chain<0>::shared);
+    } else {
+        register_chain<N - 1>();
+        static const std::string name = "level" + std::to_string(N);
+        registry::class_<Chain<N>>().template base<Chain<N - 1>>()
+            .prop(name.c_str(), &Chain<N>::own)
+            .prop("shared", &Chain<N>::own);
+    }
+}
+
+static void test_lookup_by_string_view() {
+    registry::class_<Point>().prop("x", &Point::x);
+    const std::string name = "x";
+    CHECK(registry::get<Point>(name));
+    CHECK(registry::get<Point>(std::string_view("x")));
+    CHECK(&registry::get<Point>(name) == &registry::get<Point>("x"));
+    // Only the first two characters name the property; the rest must be ignored or rejected as a whole.
+    CHECK(!registry::get<Point>(std::string_view("xy")));
+    CHECK(registry::get<Point>(std::string_view("xy", 1)));
+    CHECK(!registry::get<Point>(std::string_view()));
+    CHECK(!registry::get<const Stray>("legs"));
+}
+
+static void test_for_each_diamond() {
+    registry::class_<Top>().prop("t", &Top::t);
+    registry::class_<Left>().base<Top>().prop("l", &Left::l);
+    registry::class_<Right>().base<Top>().prop("r", &Right::r);
+    registry::class_<Bottom>().base<Left>().base<Right>().prop("b", &Bottom::b);
+
+    std::vector<std::string> names;
+    registry::for_each<Bottom>([&](const property& p) { names.push_back(p.name); });
+    CHECK(names == std::vector<std::string>{"b", "l", "t", "r"});
+
+    // "t" is found through Left, the first base registered.
+    Bottom obj;
+    obj.Left::t = 10;
+    obj.Right::t = 20;
+    CHECK(registry::get<Bottom>("t").get<Bottom, int>(&obj) == 10);
+}
+
+static void test_for_each_deep_chain() {
+    register_chain<19>();
+    int count = 0, shared = 0;
+    const std::type_info* shared_owner = nullptr;
+    registry::for_each<Chain<19>>([&](const property& p) {
+        ++count;
+        if (p.name == "shared") { ++shared; shared_owner = &p.owner_type; }
+    });
+    CHECK(count == 21); // level0..level19 and one "shared"
+    CHECK(shared == 1);
+    CHECK(shared_owner && *shared_owner == typeid(Chain<19>));
+
+    Chain<19> obj;
+    CHECK(registry::get<Chain<19>>("level0").get<Chain<19>, int>(&obj) == 0);
+    CHECK(registry::get<Chain<19>>("level7").set(&obj, 77));
+    CHECK(static_cast<Chain<7>&>(obj).own == 77);
+}
+
 static void test_for_each() {
     std::vector<std::string> names;
     const std::type_info* name_owner = nullptr;
@@ -357,8 +431,22 @@ int main() {
     test_non_streamable_value();
     CHECK(other_tu_lookup() == 7);
 
+    test_lookup_by_string_view();
+    test_for_each_diamond();
+    test_for_each_deep_chain();
+
     registry::Clear();
     CHECK(!registry::get<S>("i"));
+
+    // After Clear nothing is left, base classes included, and classes can be registered again.
+    CHECK(!registry::get<Puppy>("legs"));
+    int left = 0;
+    registry::for_each<Puppy>([&](const property&) { ++left; });
+    CHECK(left == 0);
+    registry::class_<Point>().prop("x", &Point::x);
+    Point again;
+    CHECK(registry::get<Point>("x").set(&again, 5) && again.x == 5);
+    CHECK(!registry::get<Point>("y_ro"));
 
     if (failures) {
         std::cout << failures << " check(s) failed\n";

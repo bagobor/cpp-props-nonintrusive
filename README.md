@@ -91,6 +91,7 @@ _Behaviour:_
 - `props::registry::for_each<A>(fn)` calls `fn(const props::property&)` for every property of `A`, its own first and then those of its bases. A name that a derived class redefines is visited once.
 - Deriving from `props::auto_register<A>` calls `A::reg()` once before `main`, in any program that constructs an `A`.
 - `is_read_only()` is true for a property that `set` always refuses: a `const` member, a getter with no setter, or one registered read-only.
+- `props::registry::get` takes the name as a string literal, a `std::string` or a `std::string_view`.
 - `property` cannot be copied. Keep the reference: `const props::property& p = props::registry::get<A>("value");`.
 
 _Use it in your project:_
@@ -142,21 +143,21 @@ _Benchmarks:_
 
 Reading and writing one `int` member, compared with plain member access, a hand-written `unordered_map` + `std::function` table, and `entt::meta` from EnTT 3.14.
 
-Sample results (Apple M5, Apple Clang 21, `-O3`, CPU time per operation, median of five runs):
+Sample results (Apple M5, Apple Clang 21, `-O3`, CPU time per operation, median of seven runs):
 
 | Operation | Direct | Table | Props | EnTT |
 | --- | ---: | ---: | ---: | ---: |
-| Get, property looked up once | 0.4 ns | 1.2 ns | 4.5 ns | 64 ns |
-| Get, looked up by name each time | | 22 ns | 30 ns | 80 ns |
-| Set, property looked up once | 0.4 ns | 1.2 ns | 5.3 ns | 100 ns |
-| Set, looked up by name each time | | | 31 ns | |
-| Lookup by name only | | | 27 ns | 16 ns |
-| Get a base-class property, looked up once | | | 14 ns | |
-| Get an `int` as `std::string` | | | 11 ns | |
-| Set an `int` from `std::string` | | | 23 ns | |
-| `for_each` over 10 properties | | | 528 ns | |
+| Get, property looked up once | 0.4 ns | 1.0 ns | 2.3 ns | 32 ns |
+| Get, looked up by name each time | | 9 ns | 12 ns | 39 ns |
+| Set, property looked up once | 0.3 ns | 0.9 ns | 2.6 ns | 52 ns |
+| Set, looked up by name each time | | | 12 ns | |
+| Lookup by name only | | | 8 ns | 8 ns |
+| Get a base-class property, looked up once | | | 4.8 ns | |
+| Get an `int` as `std::string` | | | 5.7 ns | |
+| Set an `int` from `std::string` | | | 10 ns | |
+| `for_each` over 10 properties | | | 14 ns | |
 
-An empty cell was not measured. Other programs were running on the laptop during the measurement, so read the figures as rough proportions. The EnTT side uses the documented calls and has not been tuned. [benchmarks/README.md](benchmarks/README.md) has every benchmark, what the numbers mean, and how to run them yourself.
+An empty cell was not measured. Other programs were running on the laptop during the measurement and repeated runs differ by up to a quarter, so read the figures as rough proportions. The EnTT side uses the documented calls and has not been tuned. [benchmarks/README.md](benchmarks/README.md) has every benchmark, what the numbers mean, and how to run them yourself.
 
 _Layout:_
 
