@@ -1,19 +1,64 @@
 cmake_minimum_required(VERSION 3.14)
-project(cpp-props LANGUAGES CXX)
+project(props VERSION 0.1.0 LANGUAGES CXX)
 
-set(CMAKE_CXX_STANDARD 17)
-set(CMAKE_CXX_STANDARD_REQUIRED ON)
-set(CMAKE_CXX_EXTENSIONS OFF)
-
-if(MSVC)
-  add_compile_options(/W4 /permissive-)
+# Tests, examples and install rules are on only when this is the project
+# being built, not when it is pulled in with add_subdirectory or FetchContent.
+if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  set(PROPS_IS_TOP_LEVEL ON)
 else()
-  add_compile_options(-Wall -Wextra -Wpedantic)
+  set(PROPS_IS_TOP_LEVEL OFF)
 endif()
 
-add_executable(cpp-props main.cpp props.h)
+option(PROPS_BUILD_TESTS "Build the props tests" ${PROPS_IS_TOP_LEVEL})
+option(PROPS_BUILD_EXAMPLES "Build the props examples" ${PROPS_IS_TOP_LEVEL})
+option(PROPS_INSTALL "Generate install rules for props" ${PROPS_IS_TOP_LEVEL})
 
-enable_testing()
-add_executable(props-tests tests/tests.cpp tests/other_tu.cpp props.h)
-add_test(NAME props-tests COMMAND props-tests)
-add_test(NAME demo COMMAND cpp-props)
+include(GNUInstallDirs)
+
+add_library(props INTERFACE)
+add_library(props::props ALIAS props)
+target_include_directories(props INTERFACE
+  $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+  $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+target_compile_features(props INTERFACE cxx_std_17)
+
+# Warning flags for this repo's own tests and examples; never applied to users.
+function(props_set_warnings target)
+  if(MSVC)
+    target_compile_options(${target} PRIVATE /W4 /permissive-)
+  else()
+    target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic)
+  endif()
+  set_target_properties(${target} PROPERTIES CXX_EXTENSIONS OFF)
+endfunction()
+
+if(PROPS_BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
+endif()
+
+if(PROPS_BUILD_EXAMPLES)
+  add_subdirectory(examples)
+endif()
+
+if(PROPS_INSTALL)
+  include(CMakePackageConfigHelpers)
+  set(PROPS_CMAKE_DIR ${CMAKE_INSTALL_LIBDIR}/cmake/props)
+
+  install(TARGETS props EXPORT propsTargets)
+  install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
+  install(EXPORT propsTargets NAMESPACE props:: DESTINATION ${PROPS_CMAKE_DIR})
+
+  configure_package_config_file(cmake/propsConfig.cmake.in
+    ${CMAKE_CURRENT_BINARY_DIR}/propsConfig.cmake
+    INSTALL_DESTINATION ${PROPS_CMAKE_DIR})
+  write_basic_package_version_file(
+    ${CMAKE_CURRENT_BINARY_DIR}/propsConfigVersion.cmake
+    VERSION ${PROJECT_VERSION}
+    COMPATIBILITY SameMinorVersion
+    ARCH_INDEPENDENT)
+  install(FILES
+    ${CMAKE_CURRENT_BINARY_DIR}/propsConfig.cmake
+    ${CMAKE_CURRENT_BINARY_DIR}/propsConfigVersion.cmake
+    DESTINATION ${PROPS_CMAKE_DIR})
+endif()

@@ -1,4 +1,4 @@
-#include "props.h"
+#include <props/props.h>
 
 #include <iostream>
 #include <functional>
@@ -8,25 +8,7 @@ inline void pl(const char* str) { std::cout << str << std::endl; }
 struct base_a {
 };
 
-template<class T>
-struct props_auto_reg {
-public:
-	typedef T _owner;
-	props_auto_reg() { (void)&auto_reg; }
-private:
-	struct type_registrator {
-		type_registrator() {
-			_owner::reg();
-		}
-	};
-
-	static const type_registrator auto_reg;
-};
-
-template<class T>
-const typename props_auto_reg<T>::type_registrator props_auto_reg<T>::auto_reg;
-
-class A : public base_a, public props_auto_reg<A>{
+class A : public base_a, public props::auto_register<A>{
 public:
 	static void reg(){
 		props::registry::class_<A>()

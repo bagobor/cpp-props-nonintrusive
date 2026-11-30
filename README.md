@@ -1,5 +1,3 @@
-[![Gitpod Ready-to-Code](https://img.shields.io/badge/Gitpod-Ready--to--Code-blue?logo=gitpod)](https://gitpod.io/#https://github.com/bagobor/cpp-props-nonintrusive) 
-
 _Intro:_
 
 Once I've been working on a MMORPG PC project based on modified version of Reality Engine (more info http://www.artificialstudios.com/features.php). 
@@ -30,7 +28,9 @@ And here we are ...
 
 _Example:_
 ```c++
-class A : public base_a, public props_auto_reg<A>{
+#include <props/props.h>
+
+class A : public base_a, public props::auto_register<A>{
 public:
 	static void reg(){
 		props::registry::class_<A>()
@@ -88,19 +88,59 @@ _Behaviour:_
 - Members and accessors inherited from a base class can be registered on the derived class.
 - Properties registered on a base class are found through a derived class that names it with `.base<Base>()`. A property of the same name on the derived class wins.
 - The owner type is the static type of the pointer you pass, not the dynamic type of the object.
+- `props::registry::for_each<A>(fn)` calls `fn(const props::property&)` for every property of `A`, its own first and then those of its bases. A name that a derived class redefines is visited once.
+- Deriving from `props::auto_register<A>` calls `A::reg()` once before `main`, in any program that constructs an `A`.
 - `property` cannot be copied. Keep the reference: `const props::property& p = props::registry::get<A>("value");`.
 
-_Build:_
+_Use it in your project:_
 
-Needs C++17 and CMake 3.14 or newer. `props.h` is the whole library.
+The library is one header, `include/props/props.h`, and needs C++17. Copy the header, or use CMake (3.14 or newer):
 
-```sh
-cmake -S . -B build
-cmake --build build
-ctest --test-dir build --output-on-failure
+```cmake
+include(FetchContent)
+FetchContent_Declare(props
+  GIT_REPOSITORY https://github.com/bagobor/cpp-props-nonintrusive.git
+  GIT_TAG master)
+FetchContent_MakeAvailable(props)
+
+target_link_libraries(your_target PRIVATE props::props)
 ```
 
+An installed copy (`cmake --install build/dev --prefix <prefix>`) is found with `find_package(props 0.1 REQUIRED)` and gives the same `props::props` target.
+
+_Build and test:_
+
+With CMake 3.21 or newer, use the presets:
+
+```sh
+cmake --preset dev
+cmake --build --preset dev
+ctest --preset dev
+```
+
+`asan` builds with AddressSanitizer and UBSan (GCC or Clang), and `cxx20` builds as C++20. With an older CMake, run `cmake -S . -B build`, `cmake --build build` and `ctest --test-dir build --output-on-failure`.
+
 On Windows, CMake generates the Visual Studio solution; open the folder in Visual Studio or run the same commands.
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `PROPS_BUILD_TESTS` | on when props is the top-level project | build `tests/` |
+| `PROPS_BUILD_EXAMPLES` | on when props is the top-level project | build `examples/` |
+| `PROPS_INSTALL` | on when props is the top-level project | generate install rules |
+
+_Layout:_
+
+- `include/props/props.h`: the library
+- `examples/basic`: the example above as a program
+- `tests`: the tests; `tests/package` checks an installed copy with `find_package`
+
+_Roadmap:_
+
+- Read and write properties from XML or a stream, and a serialization example
+- Nested properties
+- `std::ref` support and `property::get_dataptr()`
+- Simpler registration of overloaded functions
+- Examples: an ImGui property editor, reactive properties, EnTT
 
 _License:_
 

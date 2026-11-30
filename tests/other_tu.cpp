@@ -1,6 +1,6 @@
 // Second translation unit that includes props.h, so the build fails at link
 // time if the header ever defines something non-inline again.
-#include "../props.h"
+#include <props/props.h>
 
 namespace {
 struct Other {
