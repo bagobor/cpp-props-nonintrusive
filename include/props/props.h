@@ -2,6 +2,7 @@
 
 // Requires C++17.
 
+#include <any>
 #include <cerrno>
 #include <cstdlib>
 #include <functional>
@@ -124,6 +125,27 @@ namespace aux {
 	}
 }
 
+namespace aux {
+	template<class... Ts>
+	bool any_to_text_as(const std::any& v, std::string& out) {
+		return ((v.type() == typeid(Ts) ? (out = to_text(*std::any_cast<Ts>(&v)), true) : false) || ...);
+	}
+
+	// Text form of the value `v` holds, for the types a property can convert
+	// from: the arithmetic types and the string types. Returns false for an
+	// empty `v`, a null `const char*` and any other type.
+	inline bool any_to_text(const std::any& v, std::string& out) {
+		if (v.type() == typeid(const char*)) {
+			const char* text = *std::any_cast<const char*>(&v);
+			if (!text) return false;
+			out = text;
+			return true;
+		}
+		return any_to_text_as<bool, char, signed char, unsigned char, short, unsigned short, int, unsigned int,
+			long, unsigned long, long long, unsigned long long, float, double, long double,
+			std::string, std::string_view>(v, out);
+	}
+}
 
 	struct prop_holder {
 		enum data_type_t {
@@ -161,6 +183,10 @@ namespace aux {
 		// Returns false when the property is read-only, the owner is null or the text does not parse.
 		virtual bool from_string(void* owner, const std::string&) const = 0;
 		virtual std::string to_string(const void* owner) const = 0;
+		// The value as a std::any holding the property's value type; empty when the owner is null.
+		virtual std::any to_any(const void* owner) const = 0;
+		// Writes the value when `v` holds exactly the property's value type.
+		virtual bool from_any(void* owner, const std::any& v) const = 0;
 		bool read_only;
 	};
 
@@ -188,6 +214,15 @@ namespace aux {
 
 		virtual ValueType get_value(const void* owner) const = 0;
 		virtual bool set_value(void* owner, const ValueType&) const = 0;
+
+		std::any to_any(const void* owner) const override {
+			return owner ? std::any(get_value(owner)) : std::any();
+		}
+
+		bool from_any(void* owner, const std::any& v) const override {
+			const ValueType* exact = std::any_cast<ValueType>(&v);
+			return exact && owner ? set_value(owner, *exact) : false;
+		}
 	};
 
 	template<class OwnerType, class ValueType>
@@ -313,6 +348,12 @@ struct class_record_t {
 		return it == index.end() ? nullptr : it->second;
 	}
 	const std::type_info& ti;
+
+	// The name given with registry::class_<T>("name"); empty when none was given.
+	std::string name;
+
+	// False until registry::class_<T>() is called, and again after registry::Clear().
+	bool registered = false;
 };
 
 namespace aux {
@@ -335,6 +376,31 @@ namespace aux {
 	template<class T>
 	class_record_t*& record_of() {
 		return record_slot<typename std::remove_cv<T>::type>();
+	}
+
+	typedef std::map<std::string, class_record_t*, std::less<>> names_t;
+
+	// Class records by the name they were registered under.
+	inline names_t& names() {
+		static names_t all;
+		return all;
+	}
+
+	// Gives `rec` the name `name`. A class has one name: the previous one is
+	// dropped. A name belongs to one class: a class that had it loses it.
+	inline void set_name(class_record_t& rec, std::string_view name) {
+		if (rec.name == name) return;
+		names_t& all = names();
+		if (!rec.name.empty()) all.erase(rec.name);
+		rec.name.assign(name.data(), name.size());
+		if (rec.name.empty()) return;
+		auto it = all.find(rec.name);
+		if (it != all.end()) {
+			it->second->name.clear();
+			it->second = &rec;
+		} else {
+			all.emplace(rec.name, &rec);
+		}
 	}
 
 	inline const class_record_t* find_record(const std::type_info& ti) {
@@ -409,6 +475,117 @@ namespace aux {
 	}
 }
 
+class object_ref;
+
+// A registered class, known only at run time. Cheap to copy. An empty one
+// tests false, has no name and no properties.
+class class_info {
+public:
+	class_info() = default;
+	explicit class_info(const class_record_t* rec) : rec(rec && rec->registered ? rec : nullptr) {}
+
+	explicit operator bool() const { return rec != nullptr; }
+
+	// The name given with registry::class_<T>("name"); empty when none was given.
+	const std::string& name() const {
+		static const std::string none;
+		return rec ? rec->name : none;
+	}
+
+	// typeid of the class; typeid(props::void_type) for an empty class_info.
+	const std::type_info& type() const { return rec ? rec->ti : typeid(void_type); }
+
+	template<class T>
+	bool is() const { return rec && rec->ti == typeid(T); }
+
+	// Same as registry::get<T>(name) for the class this describes.
+	const property& get(std::string_view name) const {
+		const property* p = rec ? aux::find_property(*rec, name) : nullptr;
+		return p ? *p : class_record_t::empty_property();
+	}
+
+	const property& get(const char* name) const {
+		return name ? get(std::string_view(name)) : class_record_t::empty_property();
+	}
+
+	// Same as registry::for_each<T>(fn) for the class this describes.
+	template<class F>
+	void for_each(F&& fn) const {
+		if (!rec) return;
+		if (rec->base_classes.empty()) {
+			for (const auto& entry : rec->properties) fn(*entry.second);
+			return;
+		}
+		aux::visited_t visited;
+		aux::visit_properties(*rec, visited, fn);
+	}
+
+	// Calls fn(class_info) for each base class named with base<B>(), in the order they were registered.
+	template<class F>
+	void for_each_base(F&& fn) const {
+		if (!rec) return;
+		for (const class_record_t::base_t& b : rec->base_classes) fn(class_info(b.record));
+	}
+
+	// Refers to `object` as an object of this class. `object` must point to
+	// one: nothing here can check it.
+	object_ref bind(void* object) const;
+	object_ref bind(const void* object) const;
+
+	const class_record_t* record() const { return rec; }
+
+	friend bool operator==(const class_info& a, const class_info& b) { return a.rec == b.rec; }
+	friend bool operator!=(const class_info& a, const class_info& b) { return a.rec != b.rec; }
+
+private:
+	const class_record_t* rec = nullptr;
+};
+
+// An object together with its class, for code that does not know the class at
+// compile time. It does not own the object. It converts from a pointer to a
+// registered class; the class is the static type of that pointer. An
+// object_ref made from a pointer to const, or bound to one, cannot be set.
+class object_ref {
+public:
+	object_ref() = default;
+
+	template<class T>
+	object_ref(T* object)
+		: ptr(object), rec(object ? aux::record_of<T>() : nullptr), read_only(std::is_const<T>::value)
+	{
+		static_assert(!std::is_void<T>::value, "use class_info::bind for an untyped pointer");
+	}
+
+	object_ref(const void* object, const class_record_t* rec, bool read_only)
+		: ptr(object), rec(object ? rec : nullptr), read_only(read_only) {}
+
+	// False when the pointer was null or the class is not registered.
+	explicit operator bool() const { return ptr && rec && rec->registered; }
+
+	class_info type() const { return class_info(rec); }
+	const void* data() const { return ptr; }
+	bool is_const() const { return read_only; }
+	const class_record_t* record() const { return rec; }
+
+	// Shorthand for type().get(name) followed by the same call on the property.
+	template<class V>
+	bool set(std::string_view name, V&& value) const;
+	template<class V>
+	bool try_get(std::string_view name, V& out) const;
+	template<class V>
+	V get(std::string_view name) const;
+	std::any get_any(std::string_view name) const;
+	bool set_any(std::string_view name, const std::any& value) const;
+
+private:
+	const void* ptr = nullptr;
+	const class_record_t* rec = nullptr;
+	bool read_only = true;
+};
+
+inline object_ref class_info::bind(void* object) const { return object_ref(object, rec, false); }
+inline object_ref class_info::bind(const void* object) const { return object_ref(object, rec, true); }
+
 class property {
 public:
 	// A null holder makes an empty property: it tests false and every get/set on it fails.
@@ -481,13 +658,7 @@ public:
 	bool set(T* owner, V v) const {
 		static_assert(!std::is_const<T>::value, "cannot set a property of a const object");
 		typedef typename std::decay<V>::type value_t;
-		void* target = const_cast<void*>(owner_ptr(owner));
-		if (!target) return false;
-		if (typeid(value_t) == value_type) {
-			const prop_holder_v<value_t>* h = static_cast<const prop_holder_v<value_t>*>(holder.get());
-			return h->set_value(target, v);
-		}
-		return holder->from_string(target, aux::to_text(v));
+		return set_at<value_t>(const_cast<void*>(owner_ptr(owner)), v);
 	}
 
 	// Returns the value, or a value-initialised V when try_get would fail.
@@ -504,14 +675,50 @@ public:
 	// value does not convert to V without loss.
 	template<class T, class V>
 	bool try_get(const T* owner, V& out) const {
+		return try_get_at(owner_ptr(owner), out);
+	}
+
+	// The same calls for an object whose class is known only at run time. They
+	// fail in the same cases, and set also fails for an object_ref to const.
+	bool set(object_ref owner, const char* s) const {
+		if (typeid(const char*) != value_type)
+			return set(owner, aux::to_text(s));
+		else
+			return set<const char*>(owner, s);
+	}
+
+	template<class V>
+	bool set(object_ref owner, V v) const {
+		typedef typename std::decay<V>::type value_t;
+		return set_at<value_t>(writable_ptr(owner), v);
+	}
+
+	template<class V>
+	V get(object_ref owner) const {
+		V out{};
+		try_get(owner, out);
+		return out;
+	}
+
+	template<class V>
+	bool try_get(object_ref owner, V& out) const {
+		return try_get_at(owner_ptr(owner), out);
+	}
+
+	// The value as a std::any holding value_type. Empty when try_get would fail.
+	std::any get_any(object_ref owner) const {
 		const void* source = owner_ptr(owner);
-		if (!source) return false;
-		if (typeid(V) == value_type) {
-			const prop_holder_v<V>* h = static_cast<const prop_holder_v<V>*>(holder.get());
-			out = h->get_value(source);
-			return true;
-		}
-		return aux::from_text(holder->to_string(source), out);
+		return source ? holder->to_any(source) : std::any();
+	}
+
+	// Writes the value `v` holds. `v` may hold value_type itself, or an
+	// arithmetic or string type that converts to it without loss.
+	bool set_any(object_ref owner, const std::any& v) const {
+		void* target = writable_ptr(owner);
+		if (!target) return false;
+		if (v.type() == value_type) return holder->from_any(target, v);
+		std::string text;
+		return aux::any_to_text(v, text) && holder->from_string(target, text);
 	}
 
 	const std::type_info& owner_type;
@@ -540,6 +747,36 @@ private:
 		return aux::upcast(aux::record_of<owner_t>(), owner_type, owner);
 	}
 
+	const void* owner_ptr(const object_ref& owner) const {
+		if (!holder || !owner) return nullptr;
+		return aux::upcast(owner.record(), owner_type, owner.data());
+	}
+
+	void* writable_ptr(const object_ref& owner) const {
+		return owner.is_const() ? nullptr : const_cast<void*>(owner_ptr(owner));
+	}
+
+	template<class V>
+	bool set_at(void* target, const V& v) const {
+		if (!target) return false;
+		if (typeid(V) == value_type) {
+			const prop_holder_v<V>* h = static_cast<const prop_holder_v<V>*>(holder.get());
+			return h->set_value(target, v);
+		}
+		return holder->from_string(target, aux::to_text(v));
+	}
+
+	template<class V>
+	bool try_get_at(const void* source, V& out) const {
+		if (!source) return false;
+		if (typeid(V) == value_type) {
+			const prop_holder_v<V>* h = static_cast<const prop_holder_v<V>*>(holder.get());
+			out = h->get_value(source);
+			return true;
+		}
+		return aux::from_text(holder->to_string(source), out);
+	}
+
 	std::unique_ptr<prop_holder> holder;
 };
 
@@ -547,6 +784,19 @@ inline const property& class_record_t::empty_property() {
 	static const property empty_one(typeid(void_type), typeid(void), nullptr, nullptr);
 	return empty_one;
 }
+
+template<class V>
+bool object_ref::set(std::string_view name, V&& value) const { return type().get(name).set(*this, std::forward<V>(value)); }
+
+template<class V>
+bool object_ref::try_get(std::string_view name, V& out) const { return type().get(name).try_get(*this, out); }
+
+template<class V>
+V object_ref::get(std::string_view name) const { return type().get(name).template get<V>(*this); }
+
+inline std::any object_ref::get_any(std::string_view name) const { return type().get(name).get_any(*this); }
+
+inline bool object_ref::set_any(std::string_view name, const std::any& value) const { return type().get(name).set_any(*this, value); }
 
 struct registry {
 	typedef std::map<std::string, std::shared_ptr<property> > properties_t;
@@ -627,7 +877,42 @@ struct registry {
 				it = all.emplace(key, std::make_shared<class_record_t>(typeid(T))).first;
 			rec = it->second.get();
 		}
+		rec->registered = true;
 		return class_builder<T>(*rec);
+	}
+
+	// The same, and gives the class a name that registry::find looks up. A
+	// class has one name, and a name belongs to the class that took it last.
+	template<class T>
+	static class_builder<T> class_(const char* name) {
+		class_builder<T> builder = class_<T>();
+		aux::set_name(builder.record(), name ? name : "");
+		return builder;
+	}
+
+	// What is registered for T; empty when T is not registered.
+	template<class T>
+	static class_info type_of() { return class_info(aux::record_of<T>()); }
+
+	static class_info type_of(const std::type_info& ti) { return class_info(aux::find_record(ti)); }
+
+	// The class registered under `name`; empty when there is none.
+	static class_info find(std::string_view name) {
+		const aux::names_t& all = aux::names();
+		auto it = all.find(name);
+		return it == all.end() ? class_info() : class_info(it->second);
+	}
+
+	static class_info find(const char* name) {
+		return name ? find(std::string_view(name)) : class_info();
+	}
+
+	// Calls fn(class_info) for every registered class, named or not, in no particular order.
+	template<class F>
+	static void for_each_class(F&& fn) {
+		for (const auto& entry : aux::types()) {
+			if (entry.second->registered) fn(class_info(entry.second.get()));
+		}
 	}
 
 	// Returns the property registered on T under `name`, or else the one a
@@ -664,10 +949,13 @@ struct registry {
 		aux::visit_properties(*rec, visited, fn);
 	}
 
-	// Removes every property and base class that was registered. References
-	// returned by get() before this call are no longer valid.
+	// Removes every class, name, property and base class that was registered.
+	// References returned by get() before this call are no longer valid.
 	static void Clear() {
+		aux::names().clear();
 		for (auto& entry : aux::types()) {
+			entry.second->name.clear();
+			entry.second->registered = false;
 			entry.second->index.clear();
 			entry.second->properties.clear();
 			entry.second->base_classes.clear();

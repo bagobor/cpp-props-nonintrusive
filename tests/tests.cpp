@@ -2,12 +2,16 @@
 // process exits non-zero if any failed.
 #include <props/props.h>
 
+#include <algorithm>
+#include <any>
 #include <iostream>
 #include <string>
 #include <type_traits>
 #include <string_view>
 #include <vector>
 
+using props::class_info;
+using props::object_ref;
 using props::property;
 using props::registry;
 
@@ -414,6 +418,211 @@ static void test_non_streamable_value() {
     CHECK(o.pt.x == 3);
 }
 
+struct Unregistered { int v = 0; };
+struct Impostor { int v = 0; };
+
+static void test_named_classes() {
+    registry::class_<Animal>("Animal");
+    registry::class_<Dog>("Dog");
+
+    const class_info dog = registry::find("Dog");
+    CHECK(dog);
+    CHECK(dog.is<Dog>() && !dog.is<Animal>());
+    CHECK(dog.name() == "Dog");
+    CHECK(dog.type() == typeid(Dog));
+    CHECK(dog == registry::type_of<Dog>());
+    CHECK(dog == registry::type_of(typeid(Dog)));
+    CHECK(dog == registry::find(std::string("Dog")));
+    CHECK(dog != registry::find("Animal"));
+
+    CHECK(!registry::find("Cat"));
+    CHECK(!registry::find(static_cast<const char*>(nullptr)));
+    CHECK(!registry::find(""));
+    CHECK(!registry::type_of<Unregistered>());
+    CHECK(!registry::type_of(typeid(Unregistered)));
+    const class_info none;
+    CHECK(!none && none.name().empty() && !none.get("legs"));
+    CHECK(none.type() == typeid(props::void_type));
+
+    // Registered without a name: found by type, not by name.
+    CHECK(registry::type_of<S>() && registry::type_of<S>().name().empty());
+
+    // Naming a class again keeps its properties.
+    CHECK(dog.get("tricks") && &dog.get("tricks") == &registry::get<Dog>("tricks"));
+    CHECK(dog.get("legs") && &dog.get("legs") == &registry::get<Dog>("legs"));
+    CHECK(!dog.get("nope"));
+    CHECK(!dog.get(static_cast<const char*>(nullptr)));
+
+    std::vector<std::string> by_info, by_type;
+    dog.for_each([&](const property& p) { by_info.push_back(p.name); });
+    registry::for_each<Dog>([&](const property& p) { by_type.push_back(p.name); });
+    CHECK(!by_info.empty() && by_info == by_type);
+
+    std::vector<std::string> bases;
+    dog.for_each_base([&](class_info b) { bases.push_back(b.name()); });
+    CHECK(bases == std::vector<std::string>{ "Animal", "" }); // Tagged has no name
+
+    // A class has one name.
+    registry::class_<Dog>("Hound");
+    CHECK(!registry::find("Dog"));
+    CHECK(registry::find("Hound").is<Dog>());
+    registry::class_<Dog>("Dog");
+    CHECK(!registry::find("Hound"));
+    CHECK(registry::find("Dog").is<Dog>());
+
+    // A name belongs to the class that took it last.
+    registry::class_<Impostor>("Dog").prop("v", &Impostor::v);
+    CHECK(registry::find("Dog").is<Impostor>());
+    CHECK(registry::type_of<Dog>().name().empty());
+    registry::class_<Impostor>("");
+    CHECK(!registry::find("Dog"));
+    registry::class_<Dog>("Dog");
+    CHECK(registry::find("Dog").is<Dog>());
+    CHECK(registry::type_of<Impostor>().name().empty());
+
+    int classes = 0, dogs = 0, unnamed = 0;
+    registry::for_each_class([&](class_info c) {
+        ++classes;
+        if (c.is<Dog>()) ++dogs;
+        if (c.name().empty()) ++unnamed;
+    });
+    CHECK(dogs == 1);
+    CHECK(unnamed > 0 && classes - unnamed == 2); // Animal and Dog
+}
+
+static void test_object_ref() {
+    Dog d;
+    const object_ref r = &d;
+    CHECK(r);
+    CHECK(r.type().is<Dog>());
+    CHECK(!r.is_const());
+    CHECK(r.data() == &d);
+
+    CHECK(r.set("tricks", 3) && d.tricks == 3);
+    CHECK(r.get<int>("tricks") == 3);
+    CHECK(r.get<int>("legs") == 4);
+    CHECK(r.set("tag", 9) && d.tag == 9); // Tagged is the second base: the pointer must be adjusted
+    CHECK(r.get<int>("tag") == 9);
+    CHECK(r.set("sound", "woof") && d.sound == "woof");
+    CHECK(r.get<std::string>("name") == "dog"); // Dog's own name hides Animal's
+
+    // Conversions behave as with a typed pointer.
+    CHECK(r.set("tricks", "12") && d.tricks == 12);
+    CHECK(r.get<std::string>("tricks") == "12");
+    CHECK(!r.set("tricks", "many") && d.tricks == 12);
+    CHECK(!r.set("tricks", 2.5) && d.tricks == 12);
+    int out = -1;
+    CHECK(!r.try_get("nope", out) && out == -1);
+    CHECK(!r.set("nope", 1));
+
+    // The property's own calls take an object_ref too.
+    const property& tricks = registry::get<Dog>("tricks");
+    CHECK(tricks.set(r, 7) && d.tricks == 7);
+    CHECK(tricks.get<int>(r) == 7);
+    CHECK(tricks.get<int>(&d) == 7);
+    CHECK(tricks.try_get(r, out) && out == 7);
+
+    // An object_ref to const reads and does not write.
+    const Dog cd;
+    const object_ref cr = &cd;
+    CHECK(cr && cr.is_const());
+    CHECK(cr.get<int>("legs") == 4);
+    CHECK(!cr.set("tricks", 1) && cd.tricks == 0);
+    CHECK(!tricks.set(cr, 1));
+
+    // Bound from an untyped pointer through the class found by name.
+    void* raw = &d;
+    const object_ref bound = registry::find("Dog").bind(raw);
+    CHECK(bound && bound.type().is<Dog>());
+    CHECK(bound.set("tricks", 5) && d.tricks == 5);
+    CHECK(bound.set("tag", 11) && d.tag == 11);
+    const void* const_raw = &d;
+    const object_ref const_bound = registry::find("Dog").bind(const_raw);
+    CHECK(const_bound.get<int>("tricks") == 5);
+    CHECK(!const_bound.set("tricks", 6) && d.tricks == 5);
+    CHECK(!registry::find("Dog").bind(static_cast<void*>(nullptr)));
+    CHECK(!class_info().bind(raw));
+
+    // A derived object reaches properties of every level.
+    Puppy pup;
+    const object_ref pr = &pup;
+    CHECK(pr.set("legs", 3) && pup.legs == 3);
+    CHECK(pr.set("age_weeks", 10) && pup.age_weeks == 10);
+
+    // Failures.
+    const object_ref empty;
+    CHECK(!empty && !empty.type());
+    CHECK(!empty.set("tricks", 1));
+    CHECK(empty.get<int>("tricks") == 0);
+    Dog* null_dog = nullptr;
+    CHECK(!object_ref(null_dog));
+    Unregistered u;
+    CHECK(!object_ref(&u));
+    CHECK(!registry::get<S>("i").set(r, 1)); // a Dog is not an S
+    CHECK(registry::get<S>("i").get<int>(r) == 0);
+    Animal a;
+    CHECK(!tricks.set(object_ref(&a), 1)); // an Animal is not a Dog
+}
+
+static void test_any() {
+    S s;
+    const object_ref r = &s;
+
+    std::any v = r.get_any("i");
+    CHECK(v.type() == typeid(int) && std::any_cast<int>(v) == 1);
+    v = r.get_any("s");
+    CHECK(v.type() == typeid(std::string) && std::any_cast<std::string>(v) == "init");
+    v = r.get_any("k"); // a const member reads as its plain type
+    CHECK(v.type() == typeid(float) && std::any_cast<float>(v) == 10.0f);
+    v = r.get_any("name"); // a getter returning a const reference
+    CHECK(v.type() == typeid(std::string) && std::any_cast<std::string>(v) == "bob");
+    v = r.get_any("bx"); // registered on S, stored in its base
+    CHECK(v.type() == typeid(int) && std::any_cast<int>(v) == 7);
+    CHECK(!r.get_any("nope").has_value());
+    CHECK(!object_ref().get_any("i").has_value());
+    CHECK(registry::get<S>("i").get_any(&s).type() == typeid(int));
+    CHECK(!registry::get<S>("i").get_any(object_ref()).has_value());
+
+    // The exact type.
+    CHECK(r.set_any("i", std::any(5)) && s.i == 5);
+    CHECK(r.set_any("s", std::any(std::string("text"))) && s.s == "text");
+    CHECK(r.set_any("name", std::any(std::string("alice"))) && s.name_ == "alice");
+    Point p;
+    p.x = 3;
+    p.y = 4;
+    CHECK(r.set_any("pt", std::any(p)) && s.pt.y == 4); // no text form needed
+
+    // Another arithmetic or string type, when nothing is lost.
+    CHECK(r.set_any("d", std::any(3)) && s.d == 3.0);
+    CHECK(r.set_any("i", std::any(8.0)) && s.i == 8);
+    CHECK(!r.set_any("i", std::any(2.5)) && s.i == 8);
+    CHECK(!r.set_any("sh", std::any(100000)) && s.sh == 0);
+    CHECK(!r.set_any("u", std::any(-1)) && s.u == 0);
+    CHECK(r.set_any("i", std::any(std::string("7"))) && s.i == 7);
+    CHECK(r.set_any("i", std::any(std::string_view("9"))) && s.i == 9);
+    CHECK(r.set_any("s", std::any("literal")) && s.s == "literal");
+    CHECK(r.set_any("s", std::any(42)) && s.s == "42");
+    CHECK(r.set_any("flag", std::any(true)) && s.flag);
+    CHECK(r.set_any("i", std::any(11LL)) && s.i == 11);
+    CHECK(r.set_any("f", std::any(0.5)) && s.f == 0.5f);
+
+    // Failures leave the value alone.
+    CHECK(!r.set_any("i", std::any()) && s.i == 11);
+    CHECK(!r.set_any("i", std::any(p)) && s.i == 11);
+    CHECK(!r.set_any("i", std::any(std::string("x"))) && s.i == 11);
+    CHECK(!r.set_any("i", std::any(static_cast<const char*>(nullptr))) && s.i == 11);
+    CHECK(!r.set_any("pt", std::any(1)));
+    CHECK(!r.set_any("k", std::any(1.0f)) && s.k == 10.0f);  // const member
+    CHECK(!r.set_any("ro", std::any(1)) && s.ro == 3);       // registered read-only
+    CHECK(!r.set_any("twice", std::any(1)));                 // getter only
+    CHECK(!r.set_any("nope", std::any(1)));
+    const S cs;
+    CHECK(!object_ref(&cs).set_any("i", std::any(5)) && cs.i == 1);
+    CHECK(std::any_cast<int>(object_ref(&cs).get_any("i")) == 1);
+    Dog d;
+    CHECK(!registry::get<S>("i").set_any(&d, std::any(5)));
+}
+
 int main() {
     register_types();
     test_missing_property_is_falsy();
@@ -434,9 +643,22 @@ int main() {
     test_lookup_by_string_view();
     test_for_each_diamond();
     test_for_each_deep_chain();
+    test_named_classes();
+    test_object_ref();
+    test_any();
 
     registry::Clear();
     CHECK(!registry::get<S>("i"));
+
+    // Names and classes go too.
+    CHECK(!registry::find("Dog"));
+    CHECK(!registry::type_of<Dog>());
+    int classes_left = 0;
+    registry::for_each_class([&](class_info) { ++classes_left; });
+    CHECK(classes_left == 0);
+    Dog after_clear;
+    CHECK(!object_ref(&after_clear));
+    CHECK(!object_ref(&after_clear).set("tricks", 1));
 
     // After Clear nothing is left, base classes included, and classes can be registered again.
     CHECK(!registry::get<Puppy>("legs"));
@@ -447,6 +669,13 @@ int main() {
     Point again;
     CHECK(registry::get<Point>("x").set(&again, 5) && again.x == 5);
     CHECK(!registry::get<Point>("y_ro"));
+    CHECK(registry::type_of<Point>() && registry::type_of<Point>().name().empty());
+    registry::for_each_class([&](class_info) { ++classes_left; });
+    CHECK(classes_left == 1);
+    registry::class_<Dog>(); // registered again without a name: the old name must not come back
+    CHECK(registry::type_of<Dog>() && !registry::find("Dog"));
+    registry::class_<Dog>("Dog");
+    CHECK(registry::find("Dog").is<Dog>() && !registry::find("Dog").get("tricks"));
 
     if (failures) {
         std::cout << failures << " check(s) failed\n";

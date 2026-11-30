@@ -94,6 +94,38 @@ _Behaviour:_
 - `props::registry::get` takes the name as a string literal, a `std::string` or a `std::string_view`.
 - `property` cannot be copied. Keep the reference: `const props::property& p = props::registry::get<A>("value");`.
 
+_Without the class at compile time:_
+
+A class can be registered under a name and found by it later. An object and its class travel together as a `props::object_ref`, and a value as a `std::any`, so an editor, a console or a loader needs no code written for a particular class.
+
+```c++
+props::registry::class_<Light>("Light")
+	.prop("intensity", &Light::intensity)
+	.prop("enabled", &Light::enabled);
+
+props::class_info type = props::registry::find("Light");	// tests false when nothing has that name
+void* raw = make_object_somehow();							// known to point to a Light
+props::object_ref light = type.bind(raw);
+
+light.set("intensity", 0.5);
+float intensity = light.get<float>("intensity");
+
+type.for_each([&](const props::property& p) {
+	std::any value = p.get_any(light);		// holds the property's own type
+	p.set_any(light, value);
+});
+
+props::registry::for_each_class([](props::class_info c) { std::cout << c.name() << '\n'; });
+```
+
+- `props::registry::class_<T>("name")` names the class. A class has one name, and a name belongs to the class that took it last. `class_<T>()` leaves the name as it is.
+- `props::registry::find(name)`, `type_of<T>()` and `type_of(typeid(x))` return a `props::class_info`. It offers `name()`, `type()`, `is<T>()`, `get(name)`, `for_each(fn)`, `for_each_base(fn)` and `bind(pointer)`.
+- `props::object_ref` does not own the object. It converts from a pointer to a registered class, so `props::object_ref r = &a;` works, and every `property` call accepts one in place of the typed pointer: `p.set(r, 2)`, `p.get<int>(r)`, `p.try_get(r, out)`.
+- An `object_ref` made from a pointer to `const`, or bound to a `const void*`, reads and does not write.
+- `bind` trusts you: the pointer must point to an object of that class.
+- `get_any` returns the value in a `std::any` that holds the property's value type, or an empty one on failure.
+- `set_any` accepts that exact type, or an arithmetic or string type that converts without loss. Any other type is refused.
+
 _Use it in your project:_
 
 The library is one header, `include/props/props.h`, and needs C++17. Copy the header, or use CMake (3.14 or newer):
