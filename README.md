@@ -130,6 +130,26 @@ On Windows, CMake generates the Visual Studio solution; open the folder in Visua
 | `PROPS_BUILD_BENCHMARKS` | off | build `benchmarks/`; downloads Google Benchmark and EnTT |
 | `PROPS_INSTALL` | on when props is the top-level project | generate install rules |
 
+_Benchmarks:_
+
+Reading and writing one `int` member, compared with plain member access, a hand-written `unordered_map` + `std::function` table, and `entt::meta` from EnTT 3.14.
+
+Sample results (Apple M5, Apple Clang 21, `-O3`, CPU time per operation, median of five runs):
+
+| Operation | Direct | Table | Props | EnTT |
+| --- | ---: | ---: | ---: | ---: |
+| Get, property looked up once | 0.4 ns | 1.2 ns | 4.5 ns | 64 ns |
+| Get, looked up by name each time | | 22 ns | 30 ns | 80 ns |
+| Set, property looked up once | 0.4 ns | 1.2 ns | 5.3 ns | 100 ns |
+| Set, looked up by name each time | | | 31 ns | |
+| Lookup by name only | | | 27 ns | 16 ns |
+| Get a base-class property, looked up once | | | 14 ns | |
+| Get an `int` as `std::string` | | | 11 ns | |
+| Set an `int` from `std::string` | | | 23 ns | |
+| `for_each` over 10 properties | | | 528 ns | |
+
+An empty cell was not measured. Other programs were running on the laptop during the measurement, so read the figures as rough proportions. The EnTT side uses the documented calls and has not been tuned. [benchmarks/README.md](benchmarks/README.md) has every benchmark, what the numbers mean, and how to run them yourself.
+
 _Layout:_
 
 - `include/props/props.h`: the library
