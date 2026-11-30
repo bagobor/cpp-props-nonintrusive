@@ -119,7 +119,7 @@ cmake --build --preset dev
 ctest --preset dev
 ```
 
-`asan` builds with AddressSanitizer and UBSan (GCC or Clang), and `cxx20` builds as C++20. Each example is built as `props-example-<name>` and also runs as a test. With an older CMake, run `cmake -S . -B build`, `cmake --build build` and `ctest --test-dir build --output-on-failure`.
+`asan` builds with AddressSanitizer and UBSan (GCC or Clang), and `cxx20` builds as C++20. Each example is built as `props-example-<name>` and also runs as a test. The `extras` preset adds the two optional examples; on Linux, GLFW needs the X11 and OpenGL development packages (`xorg-dev libgl1-mesa-dev` on Debian and Ubuntu). With an older CMake, run `cmake -S . -B build`, `cmake --build build` and `ctest --test-dir build --output-on-failure`.
 
 On Windows, CMake generates the Visual Studio solution; open the folder in Visual Studio or run the same commands.
 
@@ -127,6 +127,8 @@ On Windows, CMake generates the Visual Studio solution; open the folder in Visua
 | --- | --- | --- |
 | `PROPS_BUILD_TESTS` | on when props is the top-level project | build `tests/` |
 | `PROPS_BUILD_EXAMPLES` | on when props is the top-level project | build `examples/` |
+| `PROPS_EXAMPLE_ENTT` | off | also build `examples/entt`; downloads EnTT |
+| `PROPS_EXAMPLE_IMGUI` | off | also build `examples/imgui_editor`; downloads Dear ImGui and GLFW, needs OpenGL |
 | `PROPS_BUILD_BENCHMARKS` | off | build `benchmarks/`; downloads Google Benchmark and EnTT |
 | `PROPS_INSTALL` | on when props is the top-level project | generate install rules |
 
@@ -157,6 +159,8 @@ _Layout:_
 - `examples/serialize`: save any registered class to `name=value` text and load it back
 - `examples/inheritance`: properties of base classes found through derived ones
 - `examples/config`: settings changed by `name=value` arguments, with ranges and help text taken from the attribute string
+- `examples/entt` (optional): print and change the components of an EnTT entity by name
+- `examples/imgui_editor` (optional): a Dear ImGui editor window for any registered class; `property_editor.h` is the reusable part
 - `benchmarks`: timings against direct access, a hand-written table and `entt::meta`; see [benchmarks/README.md](benchmarks/README.md)
 - `tests`: the tests; `tests/package` checks an installed copy with `find_package`
 
@@ -166,7 +170,7 @@ _Roadmap:_
 - Nested properties
 - `std::ref` support and `property::get_dataptr()`
 - Simpler registration of overloaded functions
-- Examples: an ImGui property editor, reactive properties, EnTT
+- Example: reactive properties
 
 _License:_
 

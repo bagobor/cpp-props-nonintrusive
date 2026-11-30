@@ -11,8 +11,13 @@ endif()
 
 option(PROPS_BUILD_TESTS "Build the props tests" ${PROPS_IS_TOP_LEVEL})
 option(PROPS_BUILD_EXAMPLES "Build the props examples" ${PROPS_IS_TOP_LEVEL})
+option(PROPS_EXAMPLE_ENTT "Also build the EnTT example (downloads EnTT)" OFF)
+option(PROPS_EXAMPLE_IMGUI "Also build the ImGui property editor example (downloads Dear ImGui and GLFW, needs OpenGL)" OFF)
 option(PROPS_BUILD_BENCHMARKS "Build the props benchmarks (downloads Google Benchmark)" OFF)
 option(PROPS_INSTALL "Generate install rules for props" ${PROPS_IS_TOP_LEVEL})
+
+# Version of EnTT used by the EnTT example and by the benchmarks.
+set(PROPS_ENTT_TAG v3.14.0)
 
 include(GNUInstallDirs)
 

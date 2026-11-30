@@ -22,7 +22,7 @@ props_set_warnings(props-benchmarks)
 if(PROPS_BENCHMARK_ENTT)
   FetchContent_Declare(entt
     GIT_REPOSITORY https://github.com/skypjack/entt.git
-    GIT_TAG v3.14.0
+    GIT_TAG ${PROPS_ENTT_TAG}
     GIT_SHALLOW TRUE)
   FetchContent_MakeAvailable(entt)
   # EnTT is header-only. Its headers are added as system headers so that
