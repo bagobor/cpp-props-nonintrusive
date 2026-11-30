@@ -39,6 +39,17 @@ struct Object : Padding, Base {
     int a = 0, b = 0, c = 0, d = 0, e = 0, f = 0;
 };
 
+// A class with a hundred members, for the cost of visiting many properties.
+// BIG_ROW(X, r) applies X to the ten members of row r, BIG_ALL(X) to all hundred.
+#define BIG_ROW(X, r) X(m##r##0) X(m##r##1) X(m##r##2) X(m##r##3) X(m##r##4) X(m##r##5) X(m##r##6) X(m##r##7) X(m##r##8) X(m##r##9)
+#define BIG_ALL(X) BIG_ROW(X, 0) BIG_ROW(X, 1) BIG_ROW(X, 2) BIG_ROW(X, 3) BIG_ROW(X, 4) BIG_ROW(X, 5) BIG_ROW(X, 6) BIG_ROW(X, 7) BIG_ROW(X, 8) BIG_ROW(X, 9)
+
+struct Big {
+#define BIG_MEMBER(m) int m = 0;
+    BIG_ALL(BIG_MEMBER)
+#undef BIG_MEMBER
+};
+
 // The table a programmer would write by hand to get access by name.
 struct Accessor {
     std::function<int(const Object&)> get;
@@ -68,6 +79,11 @@ void register_props() {
             .prop("name", &Object::name)
             .prop("a", &Object::a).prop("b", &Object::b).prop("c", &Object::c)
             .prop("d", &Object::d).prop("e", &Object::e).prop("f", &Object::f);
+        props::registry::class_<Big>("Big")
+#define BIG_PROP(m) .prop(#m, &Big::m)
+            BIG_ALL(BIG_PROP)
+#undef BIG_PROP
+            ;
         return true;
     }();
     (void)done;
@@ -87,6 +103,11 @@ void register_entt() {
             .data<&Object::name>("name"_hs)
             .data<&Object::a>("a"_hs).data<&Object::b>("b"_hs).data<&Object::c>("c"_hs)
             .data<&Object::d>("d"_hs).data<&Object::e>("e"_hs).data<&Object::f>("f"_hs);
+        entt::meta<Big>().type("Big"_hs)
+#define BIG_DATA(m) .data<&Big::m>(entt::hashed_string{#m})
+            BIG_ALL(BIG_DATA)
+#undef BIG_DATA
+            ;
         return true;
     }();
     (void)done;
@@ -514,6 +535,35 @@ void ForEach_Props(benchmark::State& state) {
 }
 BENCHMARK(ForEach_Props);
 
+// Visits the hundred properties of Big, which has no base class. Each one is
+// shown to the benchmark library, so the compiler cannot reduce the loop to a count.
+void ForEach_Props_100(benchmark::State& state) {
+    register_props();
+    for (auto _ : state) {
+        int count = 0;
+        props::registry::for_each<Big>([&](const props::property& p) {
+            const props::property* seen = &p;
+            benchmark::DoNotOptimize(seen);
+            ++count;
+        });
+        benchmark::DoNotOptimize(count);
+    }
+    if (props::registry::type_of<Big>().get("m99").is_read_only()) state.SkipWithError("Big is not registered");
+}
+BENCHMARK(ForEach_Props_100);
+
+// Visits them and reads each one from an object, as an editor or a saver would.
+void ForEach_Props_100_Get(benchmark::State& state) {
+    register_props();
+    Big big;
+    for (auto _ : state) {
+        int sum = 0;
+        props::registry::for_each<Big>([&](const props::property& p) { sum += p.get<Big, int>(&big); });
+        benchmark::DoNotOptimize(sum);
+    }
+}
+BENCHMARK(ForEach_Props_100_Get);
+
 #ifdef PROPS_BENCHMARK_ENTT
 // The same ten: the data members of Object, then those of its base.
 void ForEach_EnTT(benchmark::State& state) {
@@ -528,6 +578,31 @@ void ForEach_EnTT(benchmark::State& state) {
     }
 }
 BENCHMARK(ForEach_EnTT);
+
+void ForEach_EnTT_100(benchmark::State& state) {
+    register_entt();
+    for (auto _ : state) {
+        int count = 0;
+        for (auto&& item : entt::resolve<Big>().data()) {
+            entt::id_type seen = item.first;
+            benchmark::DoNotOptimize(seen);
+            ++count;
+        }
+        benchmark::DoNotOptimize(count);
+    }
+}
+BENCHMARK(ForEach_EnTT_100);
+
+void ForEach_EnTT_100_Get(benchmark::State& state) {
+    register_entt();
+    Big big;
+    for (auto _ : state) {
+        int sum = 0;
+        for (auto&& item : entt::resolve<Big>().data()) sum += item.second.get(big).cast<int>();
+        benchmark::DoNotOptimize(sum);
+    }
+}
+BENCHMARK(ForEach_EnTT_100_Get);
 #endif
 
 } // namespace

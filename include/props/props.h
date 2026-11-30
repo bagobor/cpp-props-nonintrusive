@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
+#include <iterator>
 #include <istream>
 #include <limits>
 #include <locale>
@@ -461,6 +462,16 @@ struct class_record_t {
 	// step; code that changes `properties` itself must do the same.
 	name_index index;
 
+	// The same properties again in one block of memory, in the order of
+	// `properties`, so that visiting them all does not walk the map. Each
+	// name points into `properties` and comes with its hash.
+	struct item_t {
+		std::string_view name;
+		std::uint32_t hash;
+		const property* prop;
+	};
+	std::vector<item_t> ordered;
+
 	const property* find(std::string_view name) const { return index.find(name, name_index::hash(name)); }
 	const std::type_info& ti;
 
@@ -583,8 +594,7 @@ namespace aux {
 			return false;
 		}
 
-		bool has_name(const std::string& name) const {
-			const std::uint32_t hash = name_index::hash(name);
+		bool has_name(std::string_view name, std::uint32_t hash) const {
 			for (std::size_t i = 0; i < count; ++i) {
 				if (at(i)->index.find(name, hash)) return true;
 			}
@@ -600,10 +610,10 @@ namespace aux {
 		if (visited.has(&rec)) return;
 		if (visited.count == 0) {
 			// The first class: nothing can hide its properties.
-			for (const auto& entry : rec.properties) fn(*entry.second);
+			for (const class_record_t::item_t& item : rec.ordered) fn(*item.prop);
 		} else {
-			for (const auto& entry : rec.properties) {
-				if (!visited.has_name(entry.first)) fn(*entry.second);
+			for (const class_record_t::item_t& item : rec.ordered) {
+				if (!visited.has_name(item.name, item.hash)) fn(*item.prop);
 			}
 		}
 		visited.add(&rec);
@@ -670,7 +680,7 @@ public:
 	void for_each(F&& fn) const {
 		if (!rec) return;
 		if (rec->base_classes.empty()) {
-			for (const auto& entry : rec->properties) fn(*entry.second);
+			for (const class_record_t::item_t& item : rec->ordered) fn(*item.prop);
 			return;
 		}
 		aux::visited_t visited;
@@ -1082,8 +1092,12 @@ struct registry {
 
 	private:
 		class_builder& add(const char* name, std::shared_ptr<property> p) {
-			auto entry = rec->properties.insert_or_assign(name ? name : "", std::move(p)).first;
+			auto result = rec->properties.insert_or_assign(name ? name : "", std::move(p));
+			auto entry = result.first;
 			rec->index.set(entry->first, entry->second.get());
+			const auto place = rec->ordered.begin() + std::distance(rec->properties.begin(), entry);
+			if (result.second) rec->ordered.insert(place, { entry->first, name_index::hash(entry->first), entry->second.get() });
+			else place->prop = entry->second.get();
 			return *this;
 		}
 
@@ -1195,7 +1209,7 @@ struct registry {
 		const class_record_t* rec = aux::record_of<T>();
 		if (!rec) return;
 		if (rec->base_classes.empty()) {
-			for (const auto& entry : rec->properties) fn(*entry.second);
+			for (const class_record_t::item_t& item : rec->ordered) fn(*item.prop);
 			return;
 		}
 		aux::visited_t visited;
@@ -1210,6 +1224,7 @@ struct registry {
 			entry.second->name.clear();
 			entry.second->registered = false;
 			entry.second->index.clear();
+			entry.second->ordered.clear();
 			entry.second->properties.clear();
 			entry.second->base_classes.clear();
 		}
