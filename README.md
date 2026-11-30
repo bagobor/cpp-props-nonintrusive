@@ -180,10 +180,10 @@ Sample results (Apple M5, Apple Clang 21, `-O3`, CPU time per operation, median 
 | Operation | Direct | Table | Props | EnTT |
 | --- | ---: | ---: | ---: | ---: |
 | Get, property looked up once | 0.3 ns | 0.8 ns | 2.1 ns | 30 ns |
-| Get, looked up by name each time | | 7 ns | 11 ns | 37 ns |
+| Get, looked up by name each time | | 7 ns | 7 ns | 37 ns |
 | Set, property looked up once | 0.2 ns | 0.7 ns | 2.1 ns | 49 ns |
-| Set, looked up by name each time | | | 10 ns | |
-| Lookup of a property by name | | | 8 ns | 7 ns |
+| Set, looked up by name each time | | | 7 ns | |
+| Lookup of a property by name | | | 5 ns | 7 ns |
 | Lookup of a class by name | | | 5.6 ns | 13 ns |
 | Get through an `object_ref`, looked up once | | | 2.6 ns | |
 | Set through an `object_ref`, looked up once | | | 2.8 ns | |

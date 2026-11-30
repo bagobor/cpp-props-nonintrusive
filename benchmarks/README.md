@@ -33,8 +33,8 @@ Apple M5 (MacBook Air), Apple Clang 21, `-O3`, CPU time per operation. Each figu
 | `Get_Props_Cached_Inherited` | 5.4 ns |
 | `Get_Props_Cached_AsString` | 6.5 ns |
 | `Get_Table_ByName` | 7 ns |
-| `Get_Props_Ref_ByName` | 10 ns |
-| `Get_Props_ByName` | 11 ns |
+| `Get_Props_Ref_ByName` | 7 ns |
+| `Get_Props_ByName` | 7 ns |
 | `Get_EnTT_Cached` | 30 ns |
 | `Get_EnTT_ByName` | 37 ns |
 | `Set_Direct` | 0.2 ns |
@@ -42,11 +42,11 @@ Apple M5 (MacBook Air), Apple Clang 21, `-O3`, CPU time per operation. Each figu
 | `Set_Props_Cached` | 2.1 ns |
 | `Set_Props_Ref_Cached` | 2.8 ns |
 | `Set_Props_Any_Cached` | 5.2 ns |
-| `Set_Props_ByName` | 10 ns |
+| `Set_Props_ByName` | 7 ns |
 | `Set_Props_Cached_FromString` | 11 ns |
 | `Set_EnTT_Cached` | 49 ns |
-| `Lookup_Props` | 8 ns |
-| `Lookup_Props_Missing` | 8 ns |
+| `Lookup_Props` | 5 ns |
+| `Lookup_Props_Missing` | 5 ns |
 | `Lookup_EnTT` | 7 ns |
 | `Lookup_Props_Class` | 5.6 ns |
 | `Lookup_EnTT_Class` | 13 ns |
@@ -57,7 +57,7 @@ Apple M5 (MacBook Air), Apple Clang 21, `-O3`, CPU time per operation. Each figu
 - A cached property costs about two nanoseconds per access: two `type_info` comparisons and one virtual call. Keep the reference `registry::get` returns when the access is in a loop.
 - Going through an `object_ref` adds about half a nanosecond: the class is compared at run time, where the typed call knows it at compile time.
 - A value passed as `std::any` costs 4 to 5 ns, about twice the typed call. An `int` fits inside the `std::any`, so nothing is allocated; a larger value type would allocate.
-- Lookup of a property by name costs about 8 ns: the class record is found without a search, and the name is hashed once per class in the hierarchy until it is found.
+- Lookup of a property by name costs about 5 ns: the class record is found without a search, the name is hashed once, and each class in the hierarchy is tried through a small open-addressing table until the name is found. A get by name now takes the same 7 ns as the hand-written `unordered_map` table.
 - Finding a class by name costs about 6 ns, a search in an ordered map of names.
 - A property registered on a base class costs more than twice as much as one registered on the class itself, because each access walks the list of bases to adjust the pointer.
 - `for_each` does not allocate for a hierarchy of up to 16 classes.

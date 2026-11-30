@@ -418,6 +418,46 @@ static void test_non_streamable_value() {
     CHECK(o.pt.x == 3);
 }
 
+struct Wide { int v = 0; };
+
+// Many names of every length, so the name table grows several times and
+// names collide in it.
+static void test_many_names() {
+    auto wide = registry::class_<Wide>();
+    std::vector<std::string> names = { "", "q", "ab", "abc", "abcd", "abcdefgh", "abcdefghi" };
+    for (int i = 0; i < 300; ++i) names.push_back("p" + std::to_string(i) + std::string(static_cast<std::size_t>(i % 23), 'x'));
+    for (const std::string& n : names) wide.prop(n.c_str(), &Wide::v);
+
+    int not_found = 0, wrong = 0, false_hits = 0;
+    for (const std::string& n : names) {
+        const property& p = registry::get<Wide>(n);
+        if (!p) ++not_found;
+        else if (p.name != n) ++wrong;
+        if (registry::get<Wide>(n + "!")) ++false_hits;
+        if (registry::get<Wide>("!" + n)) ++false_hits;
+    }
+    CHECK(not_found == 0);
+    CHECK(wrong == 0);
+    CHECK(false_hits == 0);
+    CHECK(!registry::get<Wide>("p300"));
+    CHECK(!registry::get<Wide>("ba"));
+    CHECK(!registry::get<Wide>("abcdefgi"));
+
+    std::size_t visited = 0;
+    registry::for_each<Wide>([&](const property&) { ++visited; });
+    CHECK(visited == names.size());
+
+    // Registering a name again replaces the property and adds nothing.
+    CHECK(!registry::get<Wide>("p7xxxxxxx").is_read_only());
+    wide.prop("p7xxxxxxx", &Wide::v, true);
+    CHECK(registry::get<Wide>("p7xxxxxxx").is_read_only());
+    visited = 0;
+    registry::for_each<Wide>([&](const property&) { ++visited; });
+    CHECK(visited == names.size());
+    Wide w;
+    CHECK(registry::get<Wide>("p299").set(&w, 4) && w.v == 4);
+}
+
 struct Unregistered { int v = 0; };
 struct Impostor { int v = 0; };
 
@@ -643,6 +683,7 @@ int main() {
     test_lookup_by_string_view();
     test_for_each_diamond();
     test_for_each_deep_chain();
+    test_many_names();
     test_named_classes();
     test_object_ref();
     test_any();

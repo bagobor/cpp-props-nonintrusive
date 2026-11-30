@@ -4,7 +4,10 @@
 
 #include <any>
 #include <cerrno>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <istream>
 #include <limits>
@@ -18,7 +21,6 @@
 #include <type_traits>
 #include <typeindex>
 #include <typeinfo>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -323,6 +325,106 @@ class property;
 
 struct void_type {};
 
+// Properties by name: an open-addressing hash table that is at most half
+// full, so a lookup usually ends at the first slot it tries. It does not own
+// the names; they must outlive it.
+class name_index {
+public:
+	// Reads the name eight bytes at a time, so a name of up to eight
+	// characters costs one multiplication.
+	static std::uint32_t hash(std::string_view name) {
+		const std::uint64_t k = 0x9E3779B97F4A7C15ull;
+		const char* p = name.data();
+		std::size_t n = name.size();
+		std::uint64_t h = n * k;
+		while (n > 8) {
+			h = (h ^ load<std::uint64_t>(p)) * k;
+			h ^= h >> 32;
+			p += 8;
+			n -= 8;
+		}
+		// The last one to eight characters. The two reads overlap when there
+		// are fewer than eight; the length mixed in above tells such names apart.
+		std::uint64_t tail = 0;
+		if (n >= 4) {
+			tail = (static_cast<std::uint64_t>(load<std::uint32_t>(p)) << 32) | load<std::uint32_t>(p + n - 4);
+		} else if (n > 0) {
+			tail = (static_cast<std::uint64_t>(static_cast<unsigned char>(p[0])) << 16)
+				| (static_cast<std::uint64_t>(static_cast<unsigned char>(p[n >> 1])) << 8)
+				| static_cast<unsigned char>(p[n - 1]);
+		}
+		h = (h ^ tail) * k;
+		return static_cast<std::uint32_t>(h >> 32);
+	}
+
+	// `h` must be hash(name).
+	const property* find(std::string_view name, std::uint32_t h) const {
+		if (slots.empty()) return nullptr;
+		const std::size_t mask = slots.size() - 1;
+		for (std::size_t i = h & mask;; i = (i + 1) & mask) {
+			const slot_t& slot = slots[i];
+			if (!slot.prop) return nullptr;
+			if (slot.hash == h && slot.name == name) return slot.prop;
+		}
+	}
+
+	// Adds the name, or replaces the property it leads to. `prop` must not be null.
+	void set(std::string_view name, const property* prop) {
+		if ((count + 1) * 2 > slots.size()) grow();
+		if (place(name, hash(name), prop)) ++count;
+	}
+
+	void clear() {
+		slots.clear();
+		count = 0;
+	}
+
+	std::size_t size() const { return count; }
+
+private:
+	template<class U>
+	static U load(const char* p) {
+		U v;
+		std::memcpy(&v, p, sizeof v);
+		return v;
+	}
+
+	struct slot_t {
+		std::string_view name;
+		const property* prop = nullptr; // null marks a free slot
+		std::uint32_t hash = 0;
+	};
+
+	// Returns true when the name was new.
+	bool place(std::string_view name, std::uint32_t h, const property* prop) {
+		const std::size_t mask = slots.size() - 1;
+		for (std::size_t i = h & mask;; i = (i + 1) & mask) {
+			slot_t& slot = slots[i];
+			if (!slot.prop) {
+				slot.name = name;
+				slot.prop = prop;
+				slot.hash = h;
+				return true;
+			}
+			if (slot.hash == h && slot.name == name) {
+				slot.prop = prop;
+				return false;
+			}
+		}
+	}
+
+	void grow() {
+		std::vector<slot_t> old(slots.empty() ? 8 : slots.size() * 2);
+		old.swap(slots);
+		for (const slot_t& slot : old) {
+			if (slot.prop) place(slot.name, slot.hash, slot.prop);
+		}
+	}
+
+	std::vector<slot_t> slots; // size is zero or a power of two
+	std::size_t count = 0;
+};
+
 // What the registry knows about one class.
 struct class_record_t {
 
@@ -338,15 +440,12 @@ struct class_record_t {
 	class_record_t(const std::type_info& ti) : ti(ti) {}
 	std::map<std::string, std::shared_ptr<property> > properties;
 
-	// The same properties by hashed name, for lookup. The keys point into the
-	// names held by `properties`. registry::class_builder keeps the two in
+	// The same properties by hashed name, for lookup. The names point into
+	// those held by `properties`. registry::class_builder keeps the two in
 	// step; code that changes `properties` itself must do the same.
-	std::unordered_map<std::string_view, const property*> index;
+	name_index index;
 
-	const property* find(std::string_view name) const {
-		auto it = index.find(name);
-		return it == index.end() ? nullptr : it->second;
-	}
+	const property* find(std::string_view name) const { return index.find(name, name_index::hash(name)); }
 	const std::type_info& ti;
 
 	// The name given with registry::class_<T>("name"); empty when none was given.
@@ -442,8 +541,9 @@ namespace aux {
 		}
 
 		bool has_name(const std::string& name) const {
+			const std::uint32_t hash = name_index::hash(name);
 			for (std::size_t i = 0; i < count; ++i) {
-				if (at(i)->find(name)) return true;
+				if (at(i)->index.find(name, hash)) return true;
 			}
 			return false;
 		}
@@ -455,8 +555,13 @@ namespace aux {
 	template<class F>
 	void visit_properties(const class_record_t& rec, visited_t& visited, F& fn) {
 		if (visited.has(&rec)) return;
-		for (const auto& entry : rec.properties) {
-			if (!visited.has_name(entry.first)) fn(*entry.second);
+		if (visited.count == 0) {
+			// The first class: nothing can hide its properties.
+			for (const auto& entry : rec.properties) fn(*entry.second);
+		} else {
+			for (const auto& entry : rec.properties) {
+				if (!visited.has_name(entry.first)) fn(*entry.second);
+			}
 		}
 		visited.add(&rec);
 		for (const class_record_t::base_t& b : rec.base_classes) {
@@ -466,12 +571,16 @@ namespace aux {
 
 	// Finds a property by name in `rec`, then in its base classes in the order
 	// they were registered. Returns null when there is none.
-	inline const property* find_property(const class_record_t& rec, std::string_view name) {
-		if (const property* own = rec.find(name)) return own;
+	inline const property* find_property(const class_record_t& rec, std::string_view name, std::uint32_t hash) {
+		if (const property* own = rec.index.find(name, hash)) return own;
 		for (const class_record_t::base_t& b : rec.base_classes) {
-			if (const property* found = find_property(*b.record, name)) return found;
+			if (const property* found = find_property(*b.record, name, hash)) return found;
 		}
 		return nullptr;
+	}
+
+	inline const property* find_property(const class_record_t& rec, std::string_view name) {
+		return find_property(rec, name, name_index::hash(name));
 	}
 }
 
@@ -857,7 +966,7 @@ struct registry {
 	private:
 		class_builder& add(const char* name, std::shared_ptr<property> p) {
 			auto entry = rec->properties.insert_or_assign(name ? name : "", std::move(p)).first;
-			rec->index[entry->first] = entry->second.get();
+			rec->index.set(entry->first, entry->second.get());
 			return *this;
 		}
 
