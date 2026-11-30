@@ -132,6 +132,12 @@ On Windows, CMake generates the Visual Studio solution; open the folder in Visua
 | `PROPS_BUILD_BENCHMARKS` | off | build `benchmarks/`; downloads Google Benchmark and EnTT |
 | `PROPS_INSTALL` | on when props is the top-level project | generate install rules |
 
+_ImGui property editor:_
+
+`examples/imgui_editor` edits any registered class in a Dear ImGui window. The widgets, their limits, the greyed-out read-only fields and the tooltip all come from the registration.
+
+<img src="examples/imgui_editor/screenshot.png" alt="The property editor example: a Light and a Player edited with sliders, text fields and checkboxes" width="480">
+
 _Benchmarks:_
 
 Reading and writing one `int` member, compared with plain member access, a hand-written `unordered_map` + `std::function` table, and `entt::meta` from EnTT 3.14.
