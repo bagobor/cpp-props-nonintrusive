@@ -7,7 +7,7 @@ Reading and writing one `int` member, done four ways:
 - **Props**: this library.
 - **EnTT**: `entt::meta` from [EnTT](https://github.com/skypjack/entt) 3.14.
 
-"Cached" means the property was looked up once, outside the loop. "ByName" means every iteration looks it up by name first.
+"Cached" means the property was looked up once, outside the loop. "ByName" means every iteration looks it up by name first. "Ref" means the object is a `props::object_ref`, so its class is known only at run time. "Any" means the value travels as a `std::any`.
 
 ## Run
 
@@ -21,34 +21,44 @@ Configuring downloads Google Benchmark 1.9.1 and EnTT 3.14.0. Pass `-DPROPS_BENC
 
 ## Sample results
 
-Apple M5 (MacBook Air), Apple Clang 21, `-O3`, CPU time per operation, median of seven runs. Other programs were running during the measurement and repeated runs differ by up to a quarter, so read these as rough proportions, not exact figures. Run the benchmarks on your own machine before drawing conclusions.
+Apple M5 (MacBook Air), Apple Clang 21, `-O3`, CPU time per operation. Each figure is the median of seven repetitions, and the middle one of three such passes. Other programs were running during the measurement and passes differ by up to a quarter, so read these as rough proportions, not exact figures. Run the benchmarks on your own machine before drawing conclusions.
 
 | Benchmark | CPU time |
 | --- | ---: |
-| `Get_Direct` | 0.4 ns |
-| `Get_Table_Cached` | 1.0 ns |
-| `Get_Props_Cached` | 2.3 ns |
-| `Get_Props_Cached_Inherited` | 4.8 ns |
-| `Get_Props_Cached_AsString` | 5.7 ns |
-| `Get_Table_ByName` | 9 ns |
-| `Get_Props_ByName` | 12 ns |
-| `Get_EnTT_Cached` | 32 ns |
-| `Get_EnTT_ByName` | 39 ns |
-| `Set_Direct` | 0.3 ns |
-| `Set_Table_Cached` | 0.9 ns |
-| `Set_Props_Cached` | 2.6 ns |
-| `Set_Props_Cached_FromString` | 10 ns |
-| `Set_Props_ByName` | 12 ns |
-| `Set_EnTT_Cached` | 52 ns |
+| `Get_Direct` | 0.3 ns |
+| `Get_Table_Cached` | 0.8 ns |
+| `Get_Props_Cached` | 2.1 ns |
+| `Get_Props_Ref_Cached` | 2.6 ns |
+| `Get_Props_Any_Cached` | 4.1 ns |
+| `Get_Props_Cached_Inherited` | 5.4 ns |
+| `Get_Props_Cached_AsString` | 6.5 ns |
+| `Get_Table_ByName` | 7 ns |
+| `Get_Props_Ref_ByName` | 10 ns |
+| `Get_Props_ByName` | 11 ns |
+| `Get_EnTT_Cached` | 30 ns |
+| `Get_EnTT_ByName` | 37 ns |
+| `Set_Direct` | 0.2 ns |
+| `Set_Table_Cached` | 0.7 ns |
+| `Set_Props_Cached` | 2.1 ns |
+| `Set_Props_Ref_Cached` | 2.8 ns |
+| `Set_Props_Any_Cached` | 5.2 ns |
+| `Set_Props_ByName` | 10 ns |
+| `Set_Props_Cached_FromString` | 11 ns |
+| `Set_EnTT_Cached` | 49 ns |
 | `Lookup_Props` | 8 ns |
-| `Lookup_Props_Missing` | 9 ns |
-| `Lookup_EnTT` | 8 ns |
-| `ForEach_Props` (10 properties) | 14 ns |
+| `Lookup_Props_Missing` | 8 ns |
+| `Lookup_EnTT` | 7 ns |
+| `Lookup_Props_Class` | 5.6 ns |
+| `Lookup_EnTT_Class` | 13 ns |
+| `ForEach_Props` (10 properties) | 12 ns |
 
 ## What the numbers say
 
-- A cached property costs two to three nanoseconds per access: two `type_info` comparisons and one virtual call. Keep the reference `registry::get` returns when the access is in a loop.
-- Lookup by name costs about 8 ns: the class record is found without a search, and the name is hashed once per class in the hierarchy until it is found.
-- A property registered on a base class costs about twice as much as one registered on the class itself, because each access walks the list of bases to adjust the pointer.
+- A cached property costs about two nanoseconds per access: two `type_info` comparisons and one virtual call. Keep the reference `registry::get` returns when the access is in a loop.
+- Going through an `object_ref` adds about half a nanosecond: the class is compared at run time, where the typed call knows it at compile time.
+- A value passed as `std::any` costs 4 to 5 ns, about twice the typed call. An `int` fits inside the `std::any`, so nothing is allocated; a larger value type would allocate.
+- Lookup of a property by name costs about 8 ns: the class record is found without a search, and the name is hashed once per class in the hierarchy until it is found.
+- Finding a class by name costs about 6 ns, a search in an ordered map of names.
+- A property registered on a base class costs more than twice as much as one registered on the class itself, because each access walks the list of bases to adjust the pointer.
 - `for_each` does not allocate for a hierarchy of up to 16 classes.
 - EnTT's get and set are slower here. They go through `meta_any`, which does more than this library does: it can hold any type, convert between them, and call functions. The EnTT side uses the documented calls and has not been tuned.
