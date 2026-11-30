@@ -101,3 +101,7 @@ ctest --test-dir build --output-on-failure
 ```
 
 On Windows, CMake generates the Visual Studio solution; open the folder in Visual Studio or run the same commands.
+
+_License:_
+
+MIT. See [LICENSE](LICENSE).
