@@ -42,6 +42,16 @@
         "PROPS_BUILD_TESTS": "OFF",
         "PROPS_BUILD_EXAMPLES": "OFF"
       }
+    },
+    {
+      "name": "extras",
+      "displayName": "Debug build that also has the EnTT and ImGui examples",
+      "binaryDir": "${sourceDir}/build/extras",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "PROPS_EXAMPLE_ENTT": "ON",
+        "PROPS_EXAMPLE_IMGUI": "ON"
+      }
     }
   ],
   "buildPresets": [
@@ -64,6 +74,11 @@
       "name": "bench",
       "configurePreset": "bench",
       "configuration": "Release"
+    },
+    {
+      "name": "extras",
+      "configurePreset": "extras",
+      "configuration": "Debug"
     }
   ],
   "testPresets": [
@@ -86,6 +101,14 @@
     {
       "name": "cxx20",
       "configurePreset": "cxx20",
+      "configuration": "Debug",
+      "output": {
+        "outputOnFailure": true
+      }
+    },
+    {
+      "name": "extras",
+      "configurePreset": "extras",
       "configuration": "Debug",
       "output": {
         "outputOnFailure": true
