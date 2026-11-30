@@ -29,7 +29,7 @@ const typename props_auto_reg<T>::type_registrator props_auto_reg<T>::auto_reg;
 class A : public base_a, public props_auto_reg<A>{
 public:
 	static void reg(){
-		registry::class_<A>()
+		props::registry::class_<A>()
 			.base<base_a>()
 			.prop("uval", &A::uval)
 			.prop("value", &A::value, false, "min=0;max=10;default=5;step=1;editor=1")
@@ -62,8 +62,8 @@ private:
 
 void test_props()
 {
-	//const property& p = registry::get<A>("value");
-	auto& p = registry::get<A>("value");
+	//const props::property& p = props::registry::get<A>("value");
+	auto& p = props::registry::get<A>("value");
 
 	if (!p) return;
 
@@ -75,17 +75,17 @@ void test_props()
 	int ivalue = p.get<A, int>(&a);
 	std::cout << "value: " << svalue << " / " << ivalue << std::endl;
 
-	const property& pc = registry::get<A>("const_value");
+	const props::property& pc = props::registry::get<A>("const_value");
 	if (!pc) return;
 	float const_value = pc.get<A, float>(&a);
 	std::cout << "const_value: " << const_value << std::endl;
 
-	const property& pb = registry::get<A>("bvalue");
+	const props::property& pb = props::registry::get<A>("bvalue");
 	pb.set(&a, 5);
 	int bv = pb.get<A, int>(&a);
 	std::cout << "bvalue: " << bv << std::endl;
 
-	registry::Clear();
+	props::registry::Clear();
 }
 
 //struct Test {

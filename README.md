@@ -33,7 +33,7 @@ _Example:_
 class A : public base_a, public props_auto_reg<A>{
 public:
 	static void reg(){
-		registry::class_<A>()
+		props::registry::class_<A>()
 			.base<base_a>()
 			.prop("uval", &A::uval)
 			.prop("value", &A::value, false, "min=0;max=10;default=5;step=1;editor=1")
@@ -69,23 +69,26 @@ p.set(&a, "5");
 std::string svalue = p.get<A, std::string>(&a);
 int ivalue = p.get<A, int>(&a);
 
-const property& pc = registry::get<A>("const_value");
+const props::property& pc = props::registry::get<A>("const_value");
 if (!pc) return;
 float const_value = pc.get<A, float>(&a);
 
-const property& pb = registry::get<A>("bvalue");
+const props::property& pb = props::registry::get<A>("bvalue");
 pb.set(&a, 5);
 int bv = pb.get<A, int>(&a);
 ```
 
 _Behaviour:_
 
-- `registry::get` returns an empty property when the class or the name is not registered. It tests false: `if (!p) return;`.
+- Everything lives in namespace `props`.
+- `props::registry::get` returns an empty property when the class or the name is not registered. It tests false: `if (!p) return;`.
 - `set` returns `true` only when the value was written. It returns `false`, and changes nothing, for an empty or read-only property, a wrong owner type, or a value that does not convert without loss (`2.9` or `"abc"` into an `int`, `-1` into an `unsigned`).
 - `get<T, V>` returns a value-initialised `V` on failure. `try_get(owner, out)` reports the failure instead.
 - A value of a different type is converted through text. Numbers round-trip exactly, `bool` reads `1`/`0`/`true`/`false`, and `char` properties are one character of text, so `set(&a, 65)` on a `char` fails.
-- Members and accessors inherited from a base class can be registered on the derived class. Properties registered on a base class are not yet found through the derived class.
-- `property` cannot be copied. Keep the reference: `const property& p = registry::get<A>("value");`.
+- Members and accessors inherited from a base class can be registered on the derived class.
+- Properties registered on a base class are found through a derived class that names it with `.base<Base>()`. A property of the same name on the derived class wins.
+- The owner type is the static type of the pointer you pass, not the dynamic type of the object.
+- `property` cannot be copied. Keep the reference: `const props::property& p = props::registry::get<A>("value");`.
 
 _Build:_
 

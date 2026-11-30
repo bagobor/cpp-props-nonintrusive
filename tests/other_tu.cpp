@@ -9,7 +9,7 @@ struct Other {
 }
 
 int other_tu_lookup() {
-    registry::class_<Other>().prop("v", &Other::v);
+    props::registry::class_<Other>().prop("v", &Other::v);
     Other o;
-    return registry::get<Other>("v").get<Other, int>(&o);
+    return props::registry::get<Other>("v").get<Other, int>(&o);
 }

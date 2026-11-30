@@ -19,6 +19,8 @@
 #include <utility>
 #include <vector>
 
+namespace props {
+
 namespace aux {
 	template <class T>
 	struct is_char_like : std::integral_constant<bool,
@@ -174,14 +176,26 @@ namespace aux {
 	template<> inline prop_holder::data_type_t prop_holder::get_type_enum<bool>() { return bool_value; }
 	template<> inline prop_holder::data_type_t prop_holder::get_type_enum<long long>() { return longlong_value; }
 
-	// ValueType is always a plain value type: no const, no reference.
-	template<class OwnerType, class ValueType>
-	struct prop_holder_t : prop_holder {
+	// Access by value type alone. `owner` must point to an object of the class
+	// the property was registered for. ValueType is always a plain value type:
+	// no const, no reference.
+	template<class ValueType>
+	struct prop_holder_v : prop_holder {
 
 		data_type_t get_valuetype_enum() const override { return prop_holder::get_type_enum<ValueType>(); }
 
+		virtual ValueType get_value(const void* owner) const = 0;
+		virtual bool set_value(void* owner, const ValueType&) const = 0;
+	};
+
+	template<class OwnerType, class ValueType>
+	struct prop_holder_t : prop_holder_v<ValueType> {
+
 		virtual ValueType get(const OwnerType*) const = 0;
 		virtual bool set(OwnerType*, const ValueType&) const = 0;
+
+		ValueType get_value(const void* owner) const override { return get(static_cast<const OwnerType*>(owner)); }
+		bool set_value(void* owner, const ValueType& v) const override { return set(static_cast<OwnerType*>(owner), v); }
 	};
 
 	template<class T, class V>
@@ -268,6 +282,66 @@ namespace aux {
 	};
 
 
+class property;
+
+struct void_type {};
+
+// What the registry knows about one class.
+struct class_record_t {
+
+	// A registered base class, and the conversion from an object of this class to that base.
+	struct base_t {
+		class_record_t* record;
+		const void* (*upcast)(const void*);
+	};
+	std::vector<base_t> base_classes;
+
+	static const property& empty_property();
+
+	class_record_t(const std::type_info& ti) : ti(ti) {}
+	std::map<std::string, std::shared_ptr<property> > properties;
+	const std::type_info& ti;
+};
+
+namespace aux {
+	typedef std::map<std::type_index, std::shared_ptr<class_record_t>> types_t;
+
+	// Function-local so that registration from static initialisers finds the map already built.
+	inline types_t& types() {
+		static types_t all;
+		return all;
+	}
+
+	inline const class_record_t* find_record(const std::type_info& ti) {
+		const types_t& all = types();
+		auto it = all.find(std::type_index(ti));
+		return it == all.end() ? nullptr : it->second.get();
+	}
+
+	// Converts `p`, an object of the class `from` describes, to its base class
+	// `to`. Returns null when `to` is neither that class nor one of its
+	// registered bases.
+	inline const void* upcast(const class_record_t* from, const std::type_info& to, const void* p) {
+		if (!from || !p) return nullptr;
+		if (from->ti == to) return p;
+		for (const class_record_t::base_t& b : from->base_classes) {
+			if (const void* found = upcast(b.record, to, b.upcast(p))) return found;
+		}
+		return nullptr;
+	}
+
+	// Finds a property by name in `rec`, then in its base classes in the order
+	// they were registered. Returns null when there is none.
+	inline const property* find_property(const class_record_t& rec, const std::string& name) {
+		auto it = rec.properties.find(name);
+		if (it != rec.properties.end()) return it->second.get();
+		for (const class_record_t::base_t& b : rec.base_classes) {
+			if (const property* found = find_property(*b.record, name)) return found;
+		}
+		return nullptr;
+	}
+}
+
 class property {
 public:
 	// A null holder makes an empty property: it tests false and every get/set on it fails.
@@ -325,8 +399,9 @@ public:
 	}
 
 	// Every set returns true only when the value was written. It fails when the
-	// property is empty or read-only, `owner` is null or not the registered
-	// class, or the value does not convert without loss.
+	// property is empty or read-only, `owner` is null, T is neither the class
+	// the property was registered for nor registered as derived from it, or the
+	// value does not convert without loss.
 	template<class T>
 	bool set(T* owner, const char* s) const {
 		if (typeid(const char*) != value_type)
@@ -337,13 +412,15 @@ public:
 
 	template<class T, class V>
 	bool set(T* owner, V v) const {
+		static_assert(!std::is_const<T>::value, "cannot set a property of a const object");
 		typedef typename std::decay<V>::type value_t;
-		if (!holder || typeid(T) != owner_type) return false;
+		void* target = const_cast<void*>(owner_ptr(owner));
+		if (!target) return false;
 		if (typeid(value_t) == value_type) {
-			const prop_holder_t<T, value_t>* h = static_cast<const prop_holder_t<T, value_t>*>(holder.get());
-			return h->set(owner, v);
+			const prop_holder_v<value_t>* h = static_cast<const prop_holder_v<value_t>*>(holder.get());
+			return h->set_value(target, v);
 		}
-		return holder->from_string(owner, aux::to_text(v));
+		return holder->from_string(target, aux::to_text(v));
 	}
 
 	// Returns the value, or a value-initialised V when try_get would fail.
@@ -355,18 +432,19 @@ public:
 	}
 
 	// Reads the value into `out`. Returns false, leaving `out` untouched, when
-	// the property is empty, `owner` is null or not the registered class, or
-	// the value does not convert to V without loss.
+	// the property is empty, `owner` is null, T is neither the class the
+	// property was registered for nor registered as derived from it, or the
+	// value does not convert to V without loss.
 	template<class T, class V>
 	bool try_get(const T* owner, V& out) const {
-		typedef typename std::remove_cv<T>::type owner_t;
-		if (!holder || !owner || typeid(owner_t) != owner_type) return false;
+		const void* source = owner_ptr(owner);
+		if (!source) return false;
 		if (typeid(V) == value_type) {
-			const prop_holder_t<owner_t, V>* h = static_cast<const prop_holder_t<owner_t, V>*>(holder.get());
-			out = h->get(owner);
+			const prop_holder_v<V>* h = static_cast<const prop_holder_v<V>*>(holder.get());
+			out = h->get_value(source);
 			return true;
 		}
-		return aux::from_text(holder->to_string(owner), out);
+		return aux::from_text(holder->to_string(source), out);
 	}
 
 	const std::type_info& owner_type;
@@ -380,30 +458,35 @@ public:
 
 private:
 
+	// The part of `*owner` that is the class this property was registered for.
+	// Null when the property is empty, `owner` is null, or T is neither that
+	// class nor registered as derived from it. T is the static type of the
+	// pointer, not the dynamic type of the object.
+	template<class T>
+	const void* owner_ptr(const T* owner) const {
+		typedef typename std::remove_cv<T>::type owner_t;
+		if (!holder || !owner) return nullptr;
+		if (typeid(owner_t) == owner_type) return owner;
+		return aux::upcast(aux::find_record(typeid(owner_t)), owner_type, owner);
+	}
+
 	std::unique_ptr<prop_holder> holder;
 };
+
+inline const property& class_record_t::empty_property() {
+	static const property empty_one(typeid(void_type), typeid(void), nullptr, nullptr);
+	return empty_one;
+}
 
 struct registry {
 	typedef std::map<std::string, std::shared_ptr<property> > properties_t;
 
-	struct void_type {};
-
-	struct class_record_t {
-
-		std::vector<class_record_t*> base_classes;
-
-		static const property& empty_property() {
-			static const property empty_one(typeid(void_type), typeid(void), nullptr, nullptr);
-			return empty_one;
-		}
-
-		class_record_t(const std::type_info& ti) : ti(ti) {}
-		properties_t properties;
-		const std::type_info& ti;
-	};
+	typedef props::void_type void_type;
+	typedef props::class_record_t class_record_t;
 
 	// Registers properties of class C. Members and accessors inherited from a
-	// base class are accepted and belong to C.
+	// base class are accepted and belong to C. Properties registered on a base
+	// class are found through C once that base is named with base<B>().
 	template<class C>
 	class class_builder {
 	public:
@@ -442,7 +525,12 @@ struct registry {
 		template<class B>
 		class_builder& base() {
 			static_assert(std::is_base_of<B, C>::value, "not a base class of the registered class");
-			rec->base_classes.push_back(&registry::class_<B>().record());
+			class_record_t* base_rec = &registry::class_<B>().record();
+			for (const class_record_t::base_t& b : rec->base_classes) {
+				if (b.record == base_rec) return *this;
+			}
+			rec->base_classes.push_back({ base_rec,
+				[](const void* p) -> const void* { return static_cast<const B*>(static_cast<const C*>(p)); } });
 			return *this;
 		}
 
@@ -455,11 +543,11 @@ struct registry {
 		class_record_t* rec;
 	};
 
-	typedef std::map<std::type_index, std::shared_ptr<class_record_t>> types_t;
+	typedef aux::types_t types_t;
 
 	template<class T>
 	static class_builder<T> class_() {
-		types_t& all = types();
+		types_t& all = aux::types();
 		const std::type_index key(typeid(T));
 		auto it = all.find(key);
 		if (it == all.end())
@@ -467,28 +555,22 @@ struct registry {
 		return class_builder<T>(*it->second);
 	}
 
-	// Returns the property, or an empty one that tests false when the class or the name is not registered.
+	// Returns the property registered on T under `name`, or else the one a
+	// base class of T registered. Returns an empty property, which tests false,
+	// when T is not registered or nothing has that name.
 	template<class T>
 	static const property& get(const char* name) {
 		if (!name) return class_record_t::empty_property();
 
-		types_t& all = types();
-		auto t = all.find(std::type_index(typeid(T)));
-		if (t == all.end()) return class_record_t::empty_property();
+		const class_record_t* rec = aux::find_record(typeid(T));
+		if (!rec) return class_record_t::empty_property();
 
-		auto& properties = t->second->properties;
-		auto p = properties.find(name);
-		if (p == properties.end()) return class_record_t::empty_property();
-
-		return *(p->second);
+		const property* p = aux::find_property(*rec, name);
+		return p ? *p : class_record_t::empty_property();
 	}
 
 	// Removes every registered class. References returned by get() before this call are no longer valid.
-	static void Clear() { types().clear(); }
-private:
-	// Function-local so that registration from static initialisers finds the map already built.
-	static types_t& types() {
-		static types_t all;
-		return all;
-	}
+	static void Clear() { aux::types().clear(); }
 };
+
+} // namespace props
