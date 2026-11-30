@@ -11,12 +11,13 @@
 #include <map>
 #include <memory>
 #include <ostream>
-#include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <typeindex>
 #include <typeinfo>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -301,6 +302,16 @@ struct class_record_t {
 
 	class_record_t(const std::type_info& ti) : ti(ti) {}
 	std::map<std::string, std::shared_ptr<property> > properties;
+
+	// The same properties by hashed name, for lookup. The keys point into the
+	// names held by `properties`. registry::class_builder keeps the two in
+	// step; code that changes `properties` itself must do the same.
+	std::unordered_map<std::string_view, const property*> index;
+
+	const property* find(std::string_view name) const {
+		auto it = index.find(name);
+		return it == index.end() ? nullptr : it->second;
+	}
 	const std::type_info& ti;
 };
 
@@ -311,6 +322,19 @@ namespace aux {
 	inline types_t& types() {
 		static types_t all;
 		return all;
+	}
+
+	template<class T>
+	class_record_t*& record_slot() {
+		static class_record_t* rec = nullptr;
+		return rec;
+	}
+
+	// The record of class T, or null when T was never registered. Set by
+	// registry::class_<T>(), so finding it costs no search.
+	template<class T>
+	class_record_t*& record_of() {
+		return record_slot<typename std::remove_cv<T>::type>();
 	}
 
 	inline const class_record_t* find_record(const std::type_info& ti) {
@@ -331,24 +355,53 @@ namespace aux {
 		return nullptr;
 	}
 
-	// Calls fn(const property&) for each property of `rec`, then for those of
-	// its base classes. `seen` holds the names already visited, so a name is
-	// reported once, from the most derived class that registered it.
-	template<class F>
-	void visit_properties(const class_record_t& rec, std::set<std::string>& seen, F& fn) {
-		for (const auto& entry : rec.properties) {
-			if (seen.insert(entry.first).second) fn(*entry.second);
+	// The records registry::for_each has visited so far. Holds the first 16
+	// without allocating; a larger hierarchy spills into the vector.
+	struct visited_t {
+		enum { inline_size = 16 };
+		const class_record_t* first[inline_size];
+		std::vector<const class_record_t*> rest;
+		std::size_t count = 0;
+
+		const class_record_t* at(std::size_t i) const { return i < inline_size ? first[i] : rest[i - inline_size]; }
+
+		void add(const class_record_t* rec) {
+			if (count < inline_size) first[count] = rec; else rest.push_back(rec);
+			++count;
 		}
+
+		bool has(const class_record_t* rec) const {
+			for (std::size_t i = 0; i < count; ++i) if (at(i) == rec) return true;
+			return false;
+		}
+
+		bool has_name(const std::string& name) const {
+			for (std::size_t i = 0; i < count; ++i) {
+				if (at(i)->find(name)) return true;
+			}
+			return false;
+		}
+	};
+
+	// Calls fn(const property&) for each property of `rec`, then for those of
+	// its base classes. A name is reported once, from the first class visited
+	// that registered it, and a base reached by two paths is visited once.
+	template<class F>
+	void visit_properties(const class_record_t& rec, visited_t& visited, F& fn) {
+		if (visited.has(&rec)) return;
+		for (const auto& entry : rec.properties) {
+			if (!visited.has_name(entry.first)) fn(*entry.second);
+		}
+		visited.add(&rec);
 		for (const class_record_t::base_t& b : rec.base_classes) {
-			visit_properties(*b.record, seen, fn);
+			visit_properties(*b.record, visited, fn);
 		}
 	}
 
 	// Finds a property by name in `rec`, then in its base classes in the order
 	// they were registered. Returns null when there is none.
-	inline const property* find_property(const class_record_t& rec, const std::string& name) {
-		auto it = rec.properties.find(name);
-		if (it != rec.properties.end()) return it->second.get();
+	inline const property* find_property(const class_record_t& rec, std::string_view name) {
+		if (const property* own = rec.find(name)) return own;
 		for (const class_record_t::base_t& b : rec.base_classes) {
 			if (const property* found = find_property(*b.record, name)) return found;
 		}
@@ -484,7 +537,7 @@ private:
 		typedef typename std::remove_cv<T>::type owner_t;
 		if (!holder || !owner) return nullptr;
 		if (typeid(owner_t) == owner_type) return owner;
-		return aux::upcast(aux::find_record(typeid(owner_t)), owner_type, owner);
+		return aux::upcast(aux::record_of<owner_t>(), owner_type, owner);
 	}
 
 	std::unique_ptr<prop_holder> holder;
@@ -553,7 +606,8 @@ struct registry {
 
 	private:
 		class_builder& add(const char* name, std::shared_ptr<property> p) {
-			rec->properties[name ? name : ""] = std::move(p);
+			auto entry = rec->properties.insert_or_assign(name ? name : "", std::move(p)).first;
+			rec->index[entry->first] = entry->second.get();
 			return *this;
 		}
 
@@ -564,12 +618,16 @@ struct registry {
 
 	template<class T>
 	static class_builder<T> class_() {
-		types_t& all = aux::types();
-		const std::type_index key(typeid(T));
-		auto it = all.find(key);
-		if (it == all.end())
-			it = all.emplace(key, std::make_shared<class_record_t>(typeid(T))).first;
-		return class_builder<T>(*it->second);
+		class_record_t*& rec = aux::record_of<T>();
+		if (!rec) {
+			types_t& all = aux::types();
+			const std::type_index key(typeid(T));
+			auto it = all.find(key);
+			if (it == all.end())
+				it = all.emplace(key, std::make_shared<class_record_t>(typeid(T))).first;
+			rec = it->second.get();
+		}
+		return class_builder<T>(*rec);
 	}
 
 	// Returns the property registered on T under `name`, or else the one a
@@ -578,8 +636,12 @@ struct registry {
 	template<class T>
 	static const property& get(const char* name) {
 		if (!name) return class_record_t::empty_property();
+		return get<T>(std::string_view(name));
+	}
 
-		const class_record_t* rec = aux::find_record(typeid(T));
+	template<class T>
+	static const property& get(std::string_view name) {
+		const class_record_t* rec = aux::record_of<T>();
 		if (!rec) return class_record_t::empty_property();
 
 		const property* p = aux::find_property(*rec, name);
@@ -592,14 +654,25 @@ struct registry {
 	// nothing when T is not registered.
 	template<class T, class F>
 	static void for_each(F&& fn) {
-		const class_record_t* rec = aux::find_record(typeid(T));
+		const class_record_t* rec = aux::record_of<T>();
 		if (!rec) return;
-		std::set<std::string> seen;
-		aux::visit_properties(*rec, seen, fn);
+		if (rec->base_classes.empty()) {
+			for (const auto& entry : rec->properties) fn(*entry.second);
+			return;
+		}
+		aux::visited_t visited;
+		aux::visit_properties(*rec, visited, fn);
 	}
 
-	// Removes every registered class. References returned by get() before this call are no longer valid.
-	static void Clear() { aux::types().clear(); }
+	// Removes every property and base class that was registered. References
+	// returned by get() before this call are no longer valid.
+	static void Clear() {
+		for (auto& entry : aux::types()) {
+			entry.second->index.clear();
+			entry.second->properties.clear();
+			entry.second->base_classes.clear();
+		}
+	}
 };
 
 // Registers T's properties before main() by calling the static T::reg().
