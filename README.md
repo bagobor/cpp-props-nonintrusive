@@ -89,7 +89,7 @@ _Behaviour:_
 
 _Build:_
 
-Needs C++17. `props.h` is the whole library.
+Needs C++17 and CMake 3.14 or newer. `props.h` is the whole library.
 
 ```sh
 cmake -S . -B build
@@ -97,4 +97,4 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-The Visual Studio 2015 project files predate this and need a C++17 toolset.
+On Windows, CMake generates the Visual Studio solution; open the folder in Visual Studio or run the same commands.
