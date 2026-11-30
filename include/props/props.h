@@ -466,6 +466,9 @@ public:
 
 	explicit operator bool() const { return holder != nullptr; }
 
+	// True when set always fails: the property is empty, a const member, getter-only, or registered read-only.
+	bool is_read_only() const { return !holder || holder->read_only; }
+
 	std::string name;
 	std::string atributes;
 	prop_holder::data_type_t data_type;

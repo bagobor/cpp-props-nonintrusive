@@ -90,6 +90,7 @@ _Behaviour:_
 - The owner type is the static type of the pointer you pass, not the dynamic type of the object.
 - `props::registry::for_each<A>(fn)` calls `fn(const props::property&)` for every property of `A`, its own first and then those of its bases. A name that a derived class redefines is visited once.
 - Deriving from `props::auto_register<A>` calls `A::reg()` once before `main`, in any program that constructs an `A`.
+- `is_read_only()` is true for a property that `set` always refuses: a `const` member, a getter with no setter, or one registered read-only.
 - `property` cannot be copied. Keep the reference: `const props::property& p = props::registry::get<A>("value");`.
 
 _Use it in your project:_
@@ -118,7 +119,7 @@ cmake --build --preset dev
 ctest --preset dev
 ```
 
-`asan` builds with AddressSanitizer and UBSan (GCC or Clang), and `cxx20` builds as C++20. With an older CMake, run `cmake -S . -B build`, `cmake --build build` and `ctest --test-dir build --output-on-failure`.
+`asan` builds with AddressSanitizer and UBSan (GCC or Clang), and `cxx20` builds as C++20. Each example is built as `props-example-<name>` and also runs as a test. With an older CMake, run `cmake -S . -B build`, `cmake --build build` and `ctest --test-dir build --output-on-failure`.
 
 On Windows, CMake generates the Visual Studio solution; open the folder in Visual Studio or run the same commands.
 
@@ -132,11 +133,14 @@ _Layout:_
 
 - `include/props/props.h`: the library
 - `examples/basic`: the example above as a program
+- `examples/serialize`: save any registered class to `name=value` text and load it back
+- `examples/inheritance`: properties of base classes found through derived ones
+- `examples/config`: settings changed by `name=value` arguments, with ranges and help text taken from the attribute string
 - `tests`: the tests; `tests/package` checks an installed copy with `find_package`
 
 _Roadmap:_
 
-- Read and write properties from XML or a stream, and a serialization example
+- Read and write properties from XML or a stream
 - Nested properties
 - `std::ref` support and `property::get_dataptr()`
 - Simpler registration of overloaded functions
