@@ -78,8 +78,10 @@ using namespace entt::literals;
 
 void register_entt() {
     static const bool done = [] {
+        entt::meta<Base>().type("Base"_hs).data<&Base::base_value>("base_value"_hs);
         entt::meta<Object>()
             .type("Object"_hs)
+            .base<Base>()
             .data<&Object::value>("value"_hs)
             .data<&Object::ratio>("ratio"_hs)
             .data<&Object::name>("name"_hs)
@@ -169,6 +171,40 @@ void Get_Props_Cached_AsString(benchmark::State& state) {
 }
 BENCHMARK(Get_Props_Cached_AsString);
 
+// A typed_property: owner and value type were checked when it was made.
+void Get_Props_Typed(benchmark::State& state) {
+    register_props();
+    Object o;
+    const props::typed_property<Object, int> p = props::registry::get<Object, int>("value");
+    for (auto _ : state) {
+        int v = p.get(&o);
+        benchmark::DoNotOptimize(v);
+    }
+}
+BENCHMARK(Get_Props_Typed);
+
+void Get_Props_Typed_Inherited(benchmark::State& state) {
+    register_props();
+    Object o;
+    const props::typed_property<Object, int> p = props::registry::get<Object, int>("base_value");
+    for (auto _ : state) {
+        int v = p.get(&o);
+        benchmark::DoNotOptimize(v);
+    }
+}
+BENCHMARK(Get_Props_Typed_Inherited);
+
+void Get_Props_ByHashedName(benchmark::State& state) {
+    register_props();
+    using namespace props::literals;
+    Object o;
+    for (auto _ : state) {
+        int v = props::registry::get<Object>("value"_name).get<Object, int>(&o);
+        benchmark::DoNotOptimize(v);
+    }
+}
+BENCHMARK(Get_Props_ByHashedName);
+
 void Get_Props_Ref_Cached(benchmark::State& state) {
     register_props();
     Object o;
@@ -227,6 +263,18 @@ void Get_EnTT_ByName(benchmark::State& state) {
     }
 }
 BENCHMARK(Get_EnTT_ByName);
+
+// The data member belongs to Base and is found and read through Object.
+void Get_EnTT_Cached_Inherited(benchmark::State& state) {
+    register_entt();
+    Object o;
+    const entt::meta_data data = entt::resolve<Object>().data("base_value"_hs);
+    for (auto _ : state) {
+        int v = data.get(o).cast<int>();
+        benchmark::DoNotOptimize(v);
+    }
+}
+BENCHMARK(Get_EnTT_Cached_Inherited);
 #endif
 
 // ---------------------------------------------------------------- set int
@@ -291,6 +339,19 @@ void Set_Props_Cached_FromString(benchmark::State& state) {
 }
 BENCHMARK(Set_Props_Cached_FromString);
 
+void Set_Props_Typed(benchmark::State& state) {
+    register_props();
+    Object o;
+    const props::typed_property<Object, int> p = props::registry::get<Object, int>("value");
+    int i = 0;
+    for (auto _ : state) {
+        bool ok = p.set(&o, ++i);
+        benchmark::DoNotOptimize(ok);
+        benchmark::DoNotOptimize(o);
+    }
+}
+BENCHMARK(Set_Props_Typed);
+
 void Set_Props_Ref_Cached(benchmark::State& state) {
     register_props();
     Object o;
@@ -332,6 +393,18 @@ void Set_EnTT_Cached(benchmark::State& state) {
     }
 }
 BENCHMARK(Set_EnTT_Cached);
+
+void Set_EnTT_ByName(benchmark::State& state) {
+    register_entt();
+    Object o;
+    int i = 0;
+    for (auto _ : state) {
+        bool ok = entt::resolve<Object>().data("value"_hs).set(o, ++i);
+        benchmark::DoNotOptimize(ok);
+        benchmark::DoNotOptimize(o);
+    }
+}
+BENCHMARK(Set_EnTT_ByName);
 #endif
 
 // ------------------------------------------------------- lookup and visit
@@ -344,6 +417,29 @@ void Lookup_Props(benchmark::State& state) {
     }
 }
 BENCHMARK(Lookup_Props);
+
+// The name is not known to the compiler, so nothing about it can be worked out in advance.
+void Lookup_Props_RuntimeName(benchmark::State& state) {
+    register_props();
+    std::string name = "value";
+    for (auto _ : state) {
+        benchmark::DoNotOptimize(name);
+        const props::property* p = &props::registry::get<Object>(name);
+        benchmark::DoNotOptimize(p);
+    }
+}
+BENCHMARK(Lookup_Props_RuntimeName);
+
+// The hash of the name is computed by the compiler.
+void Lookup_Props_HashedName(benchmark::State& state) {
+    register_props();
+    using namespace props::literals;
+    for (auto _ : state) {
+        const props::property* p = &props::registry::get<Object>("value"_name);
+        benchmark::DoNotOptimize(p);
+    }
+}
+BENCHMARK(Lookup_Props_HashedName);
 
 void Lookup_Props_Missing(benchmark::State& state) {
     register_props();
@@ -363,6 +459,27 @@ void Lookup_EnTT(benchmark::State& state) {
     }
 }
 BENCHMARK(Lookup_EnTT);
+
+// The name is hashed when the program runs, as for a name read from a file.
+void Lookup_EnTT_RuntimeName(benchmark::State& state) {
+    register_entt();
+    std::string name = "value";
+    for (auto _ : state) {
+        benchmark::DoNotOptimize(name);
+        entt::meta_data data = entt::resolve<Object>().data(entt::hashed_string{name.c_str()});
+        benchmark::DoNotOptimize(data);
+    }
+}
+BENCHMARK(Lookup_EnTT_RuntimeName);
+
+void Lookup_EnTT_Missing(benchmark::State& state) {
+    register_entt();
+    for (auto _ : state) {
+        entt::meta_data data = entt::resolve<Object>().data("no_such_property"_hs);
+        benchmark::DoNotOptimize(data);
+    }
+}
+BENCHMARK(Lookup_EnTT_Missing);
 #endif
 
 // Finding a class by the name it was registered under.
@@ -396,5 +513,21 @@ void ForEach_Props(benchmark::State& state) {
     }
 }
 BENCHMARK(ForEach_Props);
+
+#ifdef PROPS_BENCHMARK_ENTT
+// The same ten: the data members of Object, then those of its base.
+void ForEach_EnTT(benchmark::State& state) {
+    register_entt();
+    for (auto _ : state) {
+        int count = 0;
+        const entt::meta_type type = entt::resolve<Object>();
+        for (auto&& item : type.data()) { (void)item; ++count; }
+        for (auto&& base : type.base())
+            for (auto&& item : base.second.data()) { (void)item; ++count; }
+        benchmark::DoNotOptimize(count);
+    }
+}
+BENCHMARK(ForEach_EnTT);
+#endif
 
 } // namespace
