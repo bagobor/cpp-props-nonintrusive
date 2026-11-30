@@ -1,42 +1,123 @@
-#include <string>
-#include <map>
-#include <typeinfo>
-#include <memory>
-#include <sstream>
-#include <vector>
+#pragma once
+
+// Requires C++17.
+
+#include <cerrno>
+#include <cstdlib>
 #include <functional>
-// #include <boost/lexical_cast.hpp>
-
-// template<typename T>
-// std::string to_string(const T& value);
-
-// std::string to_string(int value) {return std::to_string(value);}
-// std::string to_string(long value) {return std::to_string(value);}
+#include <istream>
+#include <limits>
+#include <locale>
+#include <map>
+#include <memory>
+#include <ostream>
+#include <sstream>
+#include <string>
+#include <type_traits>
+#include <typeindex>
+#include <typeinfo>
+#include <utility>
+#include <vector>
 
 namespace aux {
-	template <typename T, typename V>
-	T lexical_cast(const V& v)
+	template <class T>
+	struct is_char_like : std::integral_constant<bool,
+		std::is_same<T, char>::value || std::is_same<T, signed char>::value || std::is_same<T, unsigned char>::value> {};
+
+	template <class T, class = void>
+	struct is_ostreamable : std::false_type {};
+	template <class T>
+	struct is_ostreamable<T, std::void_t<decltype(std::declval<std::ostream&>() << std::declval<const T&>())>> : std::true_type {};
+
+	template <class T, class = void>
+	struct is_istreamable : std::false_type {};
+	template <class T>
+	struct is_istreamable<T, std::void_t<decltype(std::declval<std::istream&>() >> std::declval<T&>())>> : std::true_type {};
+
+	// Text form of a value. Numbers round-trip exactly through from_text;
+	// char types are a single character; bool is "1"/"0". A type with no
+	// text form gives an empty string.
+	template <class T>
+	std::string to_text(const T& v)
 	{
-		std::ostringstream src;
-		src << v;
-
-	    std::istringstream iss;
-	    iss.str(src.str());
-
-		T out;
-	    iss >> out;
-	    // deal with any error bits that may have been set on the stream
-		return out;
+		if constexpr (std::is_same_v<T, bool>) {
+			return v ? "1" : "0";
+		} else if constexpr (is_char_like<T>::value) {
+			return std::string(1, static_cast<char>(v));
+		} else if constexpr (std::is_integral_v<T>) {
+			return std::to_string(+v);
+		} else if constexpr (std::is_floating_point_v<T>) {
+			std::ostringstream os;
+			os.imbue(std::locale::classic());
+			os.precision(std::numeric_limits<T>::max_digits10);
+			os << v;
+			return os.str();
+		} else if constexpr (std::is_convertible_v<const T&, std::string>) {
+			return v;
+		} else if constexpr (is_ostreamable<T>::value) {
+			std::ostringstream os;
+			os.imbue(std::locale::classic());
+			os << v;
+			return os.str();
+		} else {
+			(void)v;
+			return std::string();
+		}
 	}
 
-	//template <typename T>
-	//std::string lexical_cast(const T& value)
-	//{
-	//	std::istringstream iss;
-	//	iss << value;
-	//	// deal with any error bits that may have been set on the stream
-	//	return iss.str();
-	//}
+	inline std::string to_text(const char* v) { return v ? std::string(v) : std::string(); }
+
+	// Parses the whole of `s` into `out`. Returns false, leaving `out`
+	// untouched, when `s` is not exactly one value of type T: empty or
+	// malformed text, trailing characters, or a number T cannot hold.
+	template <class T>
+	bool from_text(const std::string& s, T& out)
+	{
+		if constexpr (std::is_same_v<T, std::string>) {
+			out = s;
+			return true;
+		} else if constexpr (std::is_same_v<T, bool>) {
+			if (s == "1" || s == "true") { out = true; return true; }
+			if (s == "0" || s == "false") { out = false; return true; }
+			return false;
+		} else if constexpr (is_char_like<T>::value) {
+			if (s.size() != 1) return false;
+			out = static_cast<T>(s[0]);
+			return true;
+		} else if constexpr (std::is_integral_v<T>) {
+			const bool negative = !s.empty() && s[0] == '-';
+			const std::size_t first = (!s.empty() && (s[0] == '-' || s[0] == '+')) ? 1 : 0;
+			if (s.size() == first || s[first] < '0' || s[first] > '9') return false;
+			char* end = nullptr;
+			errno = 0;
+			if constexpr (std::is_signed_v<T>) {
+				const long long v = std::strtoll(s.c_str(), &end, 10);
+				if (errno == ERANGE || end != s.c_str() + s.size()) return false;
+				if (v < static_cast<long long>(std::numeric_limits<T>::min()) ||
+					v > static_cast<long long>(std::numeric_limits<T>::max())) return false;
+				out = static_cast<T>(v);
+			} else {
+				if (negative) return false;
+				const unsigned long long v = std::strtoull(s.c_str(), &end, 10);
+				if (errno == ERANGE || end != s.c_str() + s.size()) return false;
+				if (v > static_cast<unsigned long long>(std::numeric_limits<T>::max())) return false;
+				out = static_cast<T>(v);
+			}
+			return true;
+		} else if constexpr (std::is_default_constructible_v<T> && is_istreamable<T>::value) {
+			std::istringstream is(s);
+			is.imbue(std::locale::classic());
+			T v{};
+			if (!(is >> v)) return false;
+			if (is.peek() != std::istringstream::traits_type::eof()) return false;
+			out = std::move(v);
+			return true;
+		} else {
+			(void)s;
+			(void)out;
+			return false;
+		}
+	}
 }
 
 
@@ -45,12 +126,12 @@ namespace aux {
 			wchar_value,
 			char16_value,
 			char32_value,
-			char_value,			
+			char_value,
 			uchar_value,
 			short_value,
 			ushort_value,
-			integer_value, 
-			uinteger_value, 
+			integer_value,
+			uinteger_value,
 			float_value,
 			double_value,
 			bool_value,
@@ -59,22 +140,7 @@ namespace aux {
 			data_type_mask = 0xff
 		};
 
-		
 		template<typename V> static data_type_t get_type_enum() { return unknowns_type_value; }
-		template<> static data_type_t get_type_enum<int>() { return integer_value; }
-		template<> static data_type_t get_type_enum<unsigned int>() { return uinteger_value; }
-		template<> static data_type_t get_type_enum<wchar_t>() { return wchar_value; }
-		//template<> static data_type_t get_type_enum<char16_t>() { return char16_value; }
-		//template<> static data_type_t get_type_enum<char32_t>() { return char32_value; }
-		template<> static data_type_t get_type_enum<char>() { return char_value; }
-		template<> static data_type_t get_type_enum<unsigned char>() { return uchar_value; }
-		template<> static data_type_t get_type_enum<short>() { return short_value; }
-		template<> static data_type_t get_type_enum<unsigned short>() { return ushort_value; }
-		template<> static data_type_t get_type_enum<float>() { return float_value; }
-		template<> static data_type_t get_type_enum<double>() { return double_value; }
-		template<> static data_type_t get_type_enum<bool>() { return bool_value; }
-		template<> static data_type_t get_type_enum<long long>() { return longlong_value; }
-
 
 		//TODO:
 		enum container_type_t {
@@ -83,198 +149,230 @@ namespace aux {
 			stdlist_type = 4 << 16,
 			stdcontainer_type_mask = 0xff0000
 		};
-		//template<typename >
-		//template<> static data_type_t get_type_enum<std::string>() { return std_string_value; }
 
 		virtual data_type_t get_valuetype_enum() const { return unknowns_type_value; }
-		
+
 		prop_holder() : read_only(false) {}
 		virtual ~prop_holder() {}
-		virtual void from_string(void* owner, const std::string&) const = 0;
+		// Returns false when the property is read-only, the owner is null or the text does not parse.
+		virtual bool from_string(void* owner, const std::string&) const = 0;
 		virtual std::string to_string(const void* owner) const = 0;
 		bool read_only;
 	};
 
-	template<class OwnerType, class ValueType>
-	struct prop_holder_t : prop_holder{
+	template<> inline prop_holder::data_type_t prop_holder::get_type_enum<int>() { return integer_value; }
+	template<> inline prop_holder::data_type_t prop_holder::get_type_enum<unsigned int>() { return uinteger_value; }
+	template<> inline prop_holder::data_type_t prop_holder::get_type_enum<wchar_t>() { return wchar_value; }
+	template<> inline prop_holder::data_type_t prop_holder::get_type_enum<char16_t>() { return char16_value; }
+	template<> inline prop_holder::data_type_t prop_holder::get_type_enum<char32_t>() { return char32_value; }
+	template<> inline prop_holder::data_type_t prop_holder::get_type_enum<char>() { return char_value; }
+	template<> inline prop_holder::data_type_t prop_holder::get_type_enum<unsigned char>() { return uchar_value; }
+	template<> inline prop_holder::data_type_t prop_holder::get_type_enum<short>() { return short_value; }
+	template<> inline prop_holder::data_type_t prop_holder::get_type_enum<unsigned short>() { return ushort_value; }
+	template<> inline prop_holder::data_type_t prop_holder::get_type_enum<float>() { return float_value; }
+	template<> inline prop_holder::data_type_t prop_holder::get_type_enum<double>() { return double_value; }
+	template<> inline prop_holder::data_type_t prop_holder::get_type_enum<bool>() { return bool_value; }
+	template<> inline prop_holder::data_type_t prop_holder::get_type_enum<long long>() { return longlong_value; }
 
-		data_type_t get_valuetype_enum() const { return get_type_enum<ValueType>(); }
+	// ValueType is always a plain value type: no const, no reference.
+	template<class OwnerType, class ValueType>
+	struct prop_holder_t : prop_holder {
+
+		data_type_t get_valuetype_enum() const override { return prop_holder::get_type_enum<ValueType>(); }
 
 		virtual ValueType get(const OwnerType*) const = 0;
-		virtual void set(OwnerType*, const ValueType&) const = 0;
+		virtual bool set(OwnerType*, const ValueType&) const = 0;
 	};
 
 	template<class T, class V>
-	struct prop_holder_m_const : prop_holder_t<T, V>{
-		typedef typename V const T::* const mptr_t;
+	struct prop_holder_m_const : prop_holder_t<T, V> {
+		typedef V const T::* const mptr_t;
 		mptr_t ptr;
 
-		prop_holder_m_const (mptr_t p): ptr(p) {read_only = true;}	
+		prop_holder_m_const(mptr_t p) : ptr(p) { this->read_only = true; }
 
-		virtual void set(T* po, const V& v) const {return;}
-		virtual void from_string(void* owner, const std::string& str) const {return;}
-		
-		virtual V get(const T* po) const { return po ? po->*(ptr) : V(0);}
-		virtual std::string to_string(const void* owner) const {
-			T* ot = (T*)owner;
-			return aux::lexical_cast<std::string>((*ot).*ptr);
+		bool set(T*, const V&) const override { return false; }
+		bool from_string(void*, const std::string&) const override { return false; }
+
+		V get(const T* po) const override { return po ? po->*ptr : V(); }
+		std::string to_string(const void* owner) const override {
+			if (!owner) return std::string();
+			const T* ot = static_cast<const T*>(owner);
+			return aux::to_text(ot->*ptr);
 		}
 	};
 
 	template<class T, class V>
-	struct prop_holder_m : prop_holder_t<T, V>{
-		typedef typename V T::*mptr_t;
+	struct prop_holder_m : prop_holder_t<T, V> {
+		typedef V T::* mptr_t;
 		mptr_t ptr;
 
-		prop_holder_m (mptr_t p): ptr(p) {read_only = false;}	
+		prop_holder_m(mptr_t p) : ptr(p) { this->read_only = false; }
 
-		virtual V get(const T* po) const { return po ? po->*(ptr) : V(0);}
+		V get(const T* po) const override { return po ? po->*ptr : V(); }
 
-		virtual void set(T* po, const V& v) const {
-			if (read_only || !po) return;
-			po->*(ptr) = v;
+		bool set(T* po, const V& v) const override {
+			if (this->read_only || !po) return false;
+			po->*ptr = v;
+			return true;
 		}
 
-		virtual void from_string(void* owner, const std::string& str) const {
-			T* ot = (T*)owner;
-			if (read_only || !owner) return;
-			(*ot).*ptr = aux::lexical_cast<V>(str);
+		bool from_string(void* owner, const std::string& str) const override {
+			if (this->read_only || !owner) return false;
+			T* ot = static_cast<T*>(owner);
+			return aux::from_text(str, ot->*ptr);
 		}
 
-		virtual std::string to_string(const void* owner) const {
-			T* ot = (T*)owner;
-			return aux::lexical_cast<std::string>((*ot).*ptr);
+		std::string to_string(const void* owner) const override {
+			if (!owner) return std::string();
+			const T* ot = static_cast<const T*>(owner);
+			return aux::to_text(ot->*ptr);
 		}
 	};
 
 	template<class OwnerType, typename ValueType>
 	struct prop_holder_f : prop_holder_t<OwnerType, ValueType> {
-		//typedef void (OwnerType::* setter_t) (ValueType);
-		//typedef ValueType (OwnerType::* getter_t) () const;
-		typedef std::function<void(OwnerType*, ValueType)> setter_t;
+		typedef std::function<void(OwnerType*, const ValueType&)> setter_t;
 		typedef std::function<ValueType(const OwnerType*)> getter_t;
-		//typedef ValueType (OwnerType::* getter_t) () const;
-		//std::function<ValueType(OwnerType*)> ffff;
 
 		getter_t getter;
 		setter_t setter;
 
-		prop_holder_f(getter_t g, setter_t s): getter(g), setter(s) 
-			{read_only = s ? false : true;}
+		prop_holder_f(getter_t g, setter_t s) : getter(std::move(g)), setter(std::move(s))
+			{ this->read_only = setter ? false : true; }
 
-		virtual ValueType get(const OwnerType* po) const {
-			//return po ? (po->*getter)() : ValueType(0);
-			return po ? getter(po) : ValueType(0);
+		ValueType get(const OwnerType* po) const override {
+			return (po && getter) ? getter(po) : ValueType();
 		}
 
-		virtual void set(OwnerType* po, const ValueType& v) const {
-			if (read_only || !po) return;
-			//(po->*setter)(v);
+		bool set(OwnerType* po, const ValueType& v) const override {
+			if (this->read_only || !po) return false;
 			setter(po, v);
+			return true;
 		}
 
-		virtual void from_string(void* owner, const std::string& str) const {
-			if (read_only || !owner) return;
-			OwnerType* ot = (OwnerType*)owner;
-			ValueType v = aux::lexical_cast<ValueType>(str);
-			//(ot->*setter)(v);
+		bool from_string(void* owner, const std::string& str) const override {
+			if (this->read_only || !owner) return false;
+			OwnerType* ot = static_cast<OwnerType*>(owner);
+			ValueType v{};
+			if (!aux::from_text(str, v)) return false;
 			setter(ot, v);
+			return true;
 		}
 
-		virtual std::string to_string(const void* owner) const {
-			if (!owner) return std::string();
-			OwnerType* ot = (OwnerType*)owner;			
-			//ValueType v = (ot->*getter)();
-			ValueType v = getter(ot);
-			return aux::lexical_cast<std::string>(v);
+		std::string to_string(const void* owner) const override {
+			if (!owner || !getter) return std::string();
+			const OwnerType* ot = static_cast<const OwnerType*>(owner);
+			return aux::to_text(getter(ot));
 		}
 	};
 
 
 class property {
-public:	
-	property(const std::type_info& owner_type, const std::type_info& value_type, prop_holder* holder, const char* name, const char* attribs=nullptr)
-		: value_type(value_type), owner_type(owner_type), holder(holder), name(name?name:""), atributes(attribs? attribs:"")
+public:
+	// A null holder makes an empty property: it tests false and every get/set on it fails.
+	property(const std::type_info& owner_type, const std::type_info& value_type, std::unique_ptr<prop_holder> holder, const char* name, const char* attribs = nullptr)
+		: owner_type(owner_type), value_type(value_type), name(name ? name : ""), atributes(attribs ? attribs : ""),
+		  data_type(holder ? holder->get_valuetype_enum() : prop_holder::unknowns_type_value), holder(std::move(holder))
 	{
-		data_type = holder->get_valuetype_enum();
 	}
 
-	~property() {
-		delete holder; 
-		holder = 0;
-	}
-	
-	//data member property
+	// The property owns its holder, so it cannot be copied. Keep the reference registry::get returns.
+	property(const property&) = delete;
+	property& operator=(const property&) = delete;
+
+	//data member property; a const member is always read-only
 	template<class T, class V>
 	static std::shared_ptr<property> create(V T::* p, bool read_only, const char* name, const char* attribs) {
-		const std::type_info& ot = typeid(T);
-		const std::type_info& vt = typeid(V);
-		const auto value_type_name = vt.name();
-		prop_holder* holder = 0;
-		if (read_only)
-			holder = new prop_holder_m_const <T,V>(p);
-		else
-			holder = new prop_holder_m <T,V>(p);
-
-		std::shared_ptr<property> out ( new property(ot, vt, holder, name, attribs) );
-		return out;
+		typedef typename std::remove_const<V>::type value_t;
+		std::unique_ptr<prop_holder> holder;
+		if constexpr (std::is_const_v<V>) {
+			(void)read_only;
+			holder.reset(new prop_holder_m_const<T, value_t>(p));
+		} else {
+			if (read_only)
+				holder.reset(new prop_holder_m_const<T, value_t>(p));
+			else
+				holder.reset(new prop_holder_m<T, value_t>(p));
+		}
+		return std::make_shared<property>(typeid(T), typeid(value_t), std::move(holder), name, attribs);
 	}
 
 	//handle case of const data member
 	template<class T, class V>
 	static std::shared_ptr<property> create(V const T::* const p, const char* name, const char* attribs) {
-		const std::type_info& ot = typeid(T);
-		const std::type_info& vt = typeid(V);
-		const auto value_type_name = vt.name();
-		prop_holder* holder = new prop_holder_m_const <T,V>(p);
-		std::shared_ptr<property> out ( new property(ot, vt, holder, name, attribs) );
-		return out;
+		return create<T, const V>(p, true, name, attribs);
 	}
 
-	template<class T, class V>
-	static std::shared_ptr<property> create(V(T::* getter) () const, void (T::* setter) (V), const char* name, const char* attribs) {
-		const std::type_info& ot = typeid(T);
-		const std::type_info& vt = typeid(V);		
-		prop_holder* holder = new prop_holder_f<T,V>(getter, setter);
-		std::shared_ptr<property> out (new property(ot, vt, holder, name, attribs) );
-		return out;
+	//getter and setter; the value type is the getter's return type without const or reference
+	template<class T, class R, class A>
+	static std::shared_ptr<property> create(R (T::* getter)() const, void (T::* setter)(A), const char* name, const char* attribs) {
+		typedef typename std::decay<R>::type value_t;
+		static_assert(std::is_same<value_t, typename std::decay<A>::type>::value,
+			"the setter must take the type the getter returns");
+		typename prop_holder_f<T, value_t>::getter_t g;
+		typename prop_holder_f<T, value_t>::setter_t s;
+		if (getter) g = [getter](const T* o) -> value_t { return (o->*getter)(); };
+		if (setter) s = [setter](T* o, const value_t& v) { (o->*setter)(v); };
+		std::unique_ptr<prop_holder> holder(new prop_holder_f<T, value_t>(std::move(g), std::move(s)));
+		return std::make_shared<property>(typeid(T), typeid(value_t), std::move(holder), name, attribs);
 	}
 
+	//getter only: read-only property
+	template<class T, class R>
+	static std::shared_ptr<property> create(R (T::* getter)() const, const char* name, const char* attribs) {
+		return create<T, R, R>(getter, nullptr, name, attribs);
+	}
+
+	// Every set returns true only when the value was written. It fails when the
+	// property is empty or read-only, `owner` is null or not the registered
+	// class, or the value does not convert without loss.
 	template<class T>
-	void set(T* owner, const char* s) const{
-		if (typeid(const char*)!=value_type)
-			set(owner, std::string(s));
+	bool set(T* owner, const char* s) const {
+		if (typeid(const char*) != value_type)
+			return set(owner, aux::to_text(s));
 		else
-			set<T, const char*>(owner, s);
+			return set<T, const char*>(owner, s);
 	}
 
 	template<class T, class V>
-	void set(T* owner, V v) const{
-		if (typeid(T)!=owner_type) return;
-		if (typeid(V)==value_type){
-			prop_holder_t<T, V>* h = static_cast<prop_holder_t<T, V>*>(holder);
-			h->set(owner, v);
+	bool set(T* owner, V v) const {
+		typedef typename std::decay<V>::type value_t;
+		if (!holder || typeid(T) != owner_type) return false;
+		if (typeid(value_t) == value_type) {
+			const prop_holder_t<T, value_t>* h = static_cast<const prop_holder_t<T, value_t>*>(holder.get());
+			return h->set(owner, v);
 		}
-		else{
-			std::string s = aux::lexical_cast<std::string>(v);
-			holder->from_string(owner, s);
-		}
+		return holder->from_string(owner, aux::to_text(v));
 	}
 
+	// Returns the value, or a value-initialised V when try_get would fail.
 	template<class T, class V>
-	V get(const T* owner) const{
-		if (typeid(T)!=owner_type) return V(0);
-		if (typeid(V)!=value_type)
-			return aux::lexical_cast<V>(holder->to_string(owner));
+	V get(const T* owner) const {
+		V out{};
+		try_get(owner, out);
+		return out;
+	}
 
-		prop_holder_t<T, V>* h = (prop_holder_t<T, V>*)holder;
-		return h->get(owner);
+	// Reads the value into `out`. Returns false, leaving `out` untouched, when
+	// the property is empty, `owner` is null or not the registered class, or
+	// the value does not convert to V without loss.
+	template<class T, class V>
+	bool try_get(const T* owner, V& out) const {
+		typedef typename std::remove_cv<T>::type owner_t;
+		if (!holder || !owner || typeid(owner_t) != owner_type) return false;
+		if (typeid(V) == value_type) {
+			const prop_holder_t<owner_t, V>* h = static_cast<const prop_holder_t<owner_t, V>*>(holder.get());
+			out = h->get(owner);
+			return true;
+		}
+		return aux::from_text(holder->to_string(owner), out);
 	}
 
 	const std::type_info& owner_type;
 	const std::type_info& value_type;
 
-	operator bool() const { return this!=nullptr && owner_type != typeid(void); }
+	explicit operator bool() const { return holder != nullptr; }
 
 	std::string name;
 	std::string atributes;
@@ -282,10 +380,10 @@ public:
 
 private:
 
-	prop_holder* holder;
+	std::unique_ptr<prop_holder> holder;
 };
 
-struct registry{
+struct registry {
 	typedef std::map<std::string, std::shared_ptr<property> > properties_t;
 
 	struct void_type {};
@@ -295,78 +393,102 @@ struct registry{
 		std::vector<class_record_t*> base_classes;
 
 		static const property& empty_property() {
-			static std::shared_ptr<property> empty_one = property::create<void_type, int>(nullptr, true, nullptr, nullptr);
-			return *empty_one;
+			static const property empty_one(typeid(void_type), typeid(void), nullptr, nullptr);
+			return empty_one;
 		}
 
-
-		class_record_t(const type_info& ti) :ti(ti){}
+		class_record_t(const std::type_info& ti) : ti(ti) {}
 		properties_t properties;
-		const type_info& ti;
-
-
-		template<class T, class V>
-		class_record_t& prop(const char* name, V T::*ptr, bool read_only = false, const char* attribs = nullptr){
-			//TODO: check is nested property!
-			std::shared_ptr<property> p = property::create<T, V>(ptr, read_only, name,attribs);
-			properties[name] = p;
-			return *this;
-		}
-
-		template<class T, class V>
-		class_record_t& prop(const char* name, V const T::* const ptr, const char* attribs = nullptr){
-			std::shared_ptr<property> p = property::create<T, V>(ptr,name,attribs);
-			properties[name] = p;
-			return *this;
-		}
-
-		template<class T, class V>
-		class_record_t& reg(const char* name, V(T::* getter) () const, void (T::* setter) (V) = nullptr, const char* attribs = nullptr){
-			std::shared_ptr<property> p = property::create<T, V>(getter, setter,name,attribs);
-			properties[name] = p;
-			return *this;
-		}
-
-		template<class T>
-		class_record_t& base() {
-			base_classes.push_back(&registry::class_<T>());
-			return *this;
-		}
-
+		const std::type_info& ti;
 	};
 
-	typedef std::map<std::string, std::shared_ptr<class_record_t>> types_t;
+	// Registers properties of class C. Members and accessors inherited from a
+	// base class are accepted and belong to C.
+	template<class C>
+	class class_builder {
+	public:
+		explicit class_builder(class_record_t& rec) : rec(&rec) {}
 
-	template<class T>
-	static class_record_t& class_() {
-		const type_info& ti = typeid(T);
-		auto it = types.find(ti.name());
-		if (it == types.end()) {
-			std::shared_ptr<class_record_t> p(new class_record_t(ti));
-			types[ti.name()] = p;
-			return *p;
+		class_record_t& record() const { return *rec; }
+
+		template<class B, class V>
+		class_builder& prop(const char* name, V B::* ptr, bool read_only = false, const char* attribs = nullptr) {
+			//TODO: check is nested property!
+			static_assert(std::is_base_of<B, C>::value, "the member must belong to the registered class or one of its bases");
+			V C::* own = ptr;
+			return add(name, property::create<C, V>(own, read_only, name, attribs));
 		}
 
-		return *it->second;
-	}
+		template<class B, class V>
+		class_builder& prop(const char* name, V B::* ptr, const char* attribs) {
+			return prop(name, ptr, false, attribs);
+		}
+
+		template<class B, class R, class A>
+		class_builder& reg(const char* name, R (B::* getter)() const, void (B::* setter)(A), const char* attribs = nullptr) {
+			static_assert(std::is_base_of<B, C>::value, "the accessors must belong to the registered class or one of its bases");
+			R (C::* own_getter)() const = getter;
+			void (C::* own_setter)(A) = setter;
+			return add(name, property::create<C, R, A>(own_getter, own_setter, name, attribs));
+		}
+
+		template<class B, class R>
+		class_builder& reg(const char* name, R (B::* getter)() const, const char* attribs = nullptr) {
+			static_assert(std::is_base_of<B, C>::value, "the getter must belong to the registered class or one of its bases");
+			R (C::* own_getter)() const = getter;
+			return add(name, property::create<C, R>(own_getter, name, attribs));
+		}
+
+		template<class B>
+		class_builder& base() {
+			static_assert(std::is_base_of<B, C>::value, "not a base class of the registered class");
+			rec->base_classes.push_back(&registry::class_<B>().record());
+			return *this;
+		}
+
+	private:
+		class_builder& add(const char* name, std::shared_ptr<property> p) {
+			rec->properties[name ? name : ""] = std::move(p);
+			return *this;
+		}
+
+		class_record_t* rec;
+	};
+
+	typedef std::map<std::type_index, std::shared_ptr<class_record_t>> types_t;
 
 	template<class T>
-	static const property& get(const char* name){
-		const type_info& ti = typeid(T);
+	static class_builder<T> class_() {
+		types_t& all = types();
+		const std::type_index key(typeid(T));
+		auto it = all.find(key);
+		if (it == all.end())
+			it = all.emplace(key, std::make_shared<class_record_t>(typeid(T))).first;
+		return class_builder<T>(*it->second);
+	}
 
-		auto t = types.find(ti.name());
-		if (t == types.end()) return class_record_t::empty_property();
+	// Returns the property, or an empty one that tests false when the class or the name is not registered.
+	template<class T>
+	static const property& get(const char* name) {
+		if (!name) return class_record_t::empty_property();
 
-		auto & properties = t->second->properties;
+		types_t& all = types();
+		auto t = all.find(std::type_index(typeid(T)));
+		if (t == all.end()) return class_record_t::empty_property();
+
+		auto& properties = t->second->properties;
 		auto p = properties.find(name);
 		if (p == properties.end()) return class_record_t::empty_property();
 
 		return *(p->second);
 	}
 
-	static void Clear() { types.clear(); }
+	// Removes every registered class. References returned by get() before this call are no longer valid.
+	static void Clear() { types().clear(); }
 private:
-	static types_t types;
+	// Function-local so that registration from static initialisers finds the map already built.
+	static types_t& types() {
+		static types_t all;
+		return all;
+	}
 };
-
-registry::types_t registry::types;
