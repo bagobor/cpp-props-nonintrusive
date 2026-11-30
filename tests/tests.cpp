@@ -13,6 +13,7 @@
 using props::class_info;
 using props::object_ref;
 using props::property;
+using props::typed_property;
 using props::registry;
 
 int other_tu_lookup(); // tests/other_tu.cpp: proves props.h can be included twice
@@ -419,6 +420,163 @@ static void test_non_streamable_value() {
 }
 
 struct Unregistered { int v = 0; };
+
+struct Trio : Animal, Chain<19>, Tagged { int own = 7; };
+
+static void test_hashed_name() {
+    using namespace props::literals;
+
+    // The hash of a literal is a constant expression and equals the run-time hash.
+    static_assert("value"_name.hash == props::name_index::hash("value"), "same hash at compile time");
+    static_assert(""_name.hash != "a"_name.hash && "a"_name.hash != "aa"_name.hash && "ab"_name.hash != "ba"_name.hash,
+        "short names hash apart");
+    const char* const texts[] = { "", "a", "ab", "abc", "abcd", "abcde", "abcdefgh", "abcdefghi", "a name of more than sixteen characters" };
+    constexpr std::uint32_t at_compile_time[] = {
+        ""_name.hash, "a"_name.hash, "ab"_name.hash, "abc"_name.hash, "abcd"_name.hash, "abcde"_name.hash,
+        "abcdefgh"_name.hash, "abcdefghi"_name.hash, "a name of more than sixteen characters"_name.hash };
+    for (std::size_t i = 0; i < sizeof texts / sizeof texts[0]; ++i) {
+        const std::string runtime_text = texts[i]; // not a literal: hashed when the program runs
+        CHECK(props::name_index::hash(runtime_text) == at_compile_time[i]);
+    }
+
+    S s;
+    const property& i = registry::get<S>("i"_name);
+    CHECK(i && &i == &registry::get<S>("i"));
+    CHECK(i.set(&s, 21) && s.i == 21);
+    CHECK(&registry::get<S>("name"_name) == &registry::get<S>("name"));
+    CHECK(!registry::get<S>("nope"_name));
+    CHECK(!registry::get<Unregistered>("i"_name));
+
+    // Through base classes and through a class_info.
+    CHECK(&registry::get<Puppy>("legs"_name) == &registry::get<Animal>("legs"));
+    CHECK(&registry::type_of<Puppy>().get("tag"_name) == &registry::get<Tagged>("tag"));
+    CHECK(!class_info().get("tag"_name));
+
+    // A hashed_name made from text that is not a literal works the same.
+    const std::string text = "flag";
+    CHECK(&registry::get<S>(props::hashed_name(text)) == &registry::get<S>("flag"));
+}
+
+static void test_typed_property() {
+    S s;
+    const typed_property<S, int> i = registry::get<S, int>("i");
+    CHECK(i && !i.is_read_only());
+    CHECK(i.get(&s) == 1);
+    CHECK(i.set(&s, 5) && s.i == 5 && i.get(&s) == 5);
+
+    using namespace props::literals;
+    CHECK(registry::get<S, int>("i"_name).get(&s) == 5);
+    CHECK(registry::get<S, int>(std::string("i")).get(&s) == 5);
+
+    const typed_property<S, std::string> text = registry::get<S, std::string>("s");
+    CHECK(text.set(&s, "typed") && s.s == "typed" && text.get(&s) == "typed");
+
+    // Getter and setter, getter only, const member, registered read-only.
+    const typed_property<S, std::string> name = registry::get<S, std::string>("name");
+    CHECK(name.set(&s, "carol") && s.name_ == "carol" && name.get(&s) == "carol");
+    const typed_property<S, int> twice = registry::get<S, int>("twice");
+    CHECK(twice && twice.is_read_only() && twice.get(&s) == 10 && !twice.set(&s, 1));
+    const typed_property<S, float> k = registry::get<S, float>("k");
+    CHECK(k && k.is_read_only() && k.get(&s) == 10.0f && !k.set(&s, 1.0f));
+    const typed_property<S, int> ro = registry::get<S, int>("ro");
+    CHECK(ro && ro.is_read_only() && ro.get(&s) == 3 && !ro.set(&s, 1) && s.ro == 3);
+
+    // The value type must match exactly: nothing is converted.
+    CHECK(!registry::get<S, long>("i"));
+    CHECK(!registry::get<S, double>("i"));
+    CHECK(!registry::get<S, std::string>("i"));
+    CHECK(!registry::get<S, int>("nope"));
+    CHECK(!registry::get<S, int>(static_cast<const char*>(nullptr)));
+    CHECK(!registry::get<Unregistered, int>("i"));
+
+    // An empty one, and a null owner, fail quietly.
+    const typed_property<S, int> empty;
+    CHECK(!empty && empty.is_read_only());
+    CHECK(empty.get(&s) == 0 && !empty.set(&s, 1));
+    S* none = nullptr;
+    CHECK(i.get(none) == 0 && !i.set(none, 1));
+
+    // A property of a base class, one and two levels up, and of a second base.
+    Dog d;
+    const typed_property<Dog, int> legs = registry::get<Dog, int>("legs");
+    CHECK(legs && legs.get(&d) == 4 && legs.set(&d, 3) && d.legs == 3);
+    const typed_property<Dog, int> tag = registry::get<Dog, int>("tag");
+    CHECK(tag && tag.set(&d, 9) && d.tag == 9 && tag.get(&d) == 9);
+    Puppy pup;
+    const typed_property<Puppy, int> pup_tag = registry::get<Puppy, int>("tag");
+    CHECK(pup_tag && pup_tag.set(&pup, 6) && pup.tag == 6 && pup_tag.get(&pup) == 6);
+    CHECK(pup.legs == 4 && pup.tricks == 0 && pup.age_weeks == 8); // nothing else was written
+    const typed_property<Puppy, std::string> pup_name = registry::get<Puppy, std::string>("name");
+    CHECK(pup_name.get(&pup) == "dog"); // Dog's name hides Animal's
+
+    // Made from a property of an unrelated class: empty.
+    CHECK(!typed_property<Dog, int>(registry::get<S>("i")));
+    CHECK(!typed_property<Animal, int>(registry::get<Dog>("tricks"))); // an Animal is not a Dog
+    CHECK(typed_property<Dog, int>(registry::get<Animal>("legs")).get(&d) == 3);
+
+    // A base further away than the handle records is still reached.
+    Chain<19> deep;
+    const typed_property<Chain<19>, int> far = registry::get<Chain<19>, int>("level0");
+    CHECK(far);
+    CHECK(far.set(&deep, 77) && far.get(&deep) == 77);
+    CHECK(registry::get<Chain<19>>("level0").get<Chain<19>, int>(&deep) == 77);
+
+    // Three bases: the search passes two bases that do not lead to the
+    // property's class, and neither of the later ones starts where a Trio does.
+    registry::class_<Trio>().base<Animal>().base<Chain<19>>().base<Tagged>().prop("own", &Trio::own);
+    Trio trio;
+    const typed_property<Trio, int> trio_tag = registry::get<Trio, int>("tag");
+    CHECK(trio_tag && trio_tag.set(&trio, 31) && trio.tag == 31 && trio_tag.get(&trio) == 31);
+    const typed_property<Trio, int> trio_far = registry::get<Trio, int>("level0"); // twenty levels away
+    CHECK(trio_far && trio_far.set(&trio, 41) && trio_far.get(&trio) == 41);
+    CHECK(static_cast<Chain<0>&>(trio).own == 41);
+    const typed_property<Trio, int> trio_near = registry::get<Trio, int>("level19");
+    CHECK(trio_near && trio_near.set(&trio, 51) && static_cast<Chain<19>&>(trio).own == 51);
+    CHECK(trio.legs == 4 && trio.tag == 31 && trio.own == 7);
+    Trio* no_trio = nullptr;
+    CHECK(trio_tag.get(no_trio) == 0 && !trio_tag.set(no_trio, 1) && trio_far.get(no_trio) == 0);
+}
+
+struct Wide { int v = 0; };
+
+// Many names of every length, so the name table grows several times and
+// names collide in it.
+static void test_many_names() {
+    auto wide = registry::class_<Wide>();
+    std::vector<std::string> names = { "", "q", "ab", "abc", "abcd", "abcdefgh", "abcdefghi" };
+    for (int i = 0; i < 300; ++i) names.push_back("p" + std::to_string(i) + std::string(static_cast<std::size_t>(i % 23), 'x'));
+    for (const std::string& n : names) wide.prop(n.c_str(), &Wide::v);
+
+    int not_found = 0, wrong = 0, false_hits = 0;
+    for (const std::string& n : names) {
+        const property& p = registry::get<Wide>(n);
+        if (!p) ++not_found;
+        else if (p.name != n) ++wrong;
+        if (registry::get<Wide>(n + "!")) ++false_hits;
+        if (registry::get<Wide>("!" + n)) ++false_hits;
+    }
+    CHECK(not_found == 0);
+    CHECK(wrong == 0);
+    CHECK(false_hits == 0);
+    CHECK(!registry::get<Wide>("p300"));
+    CHECK(!registry::get<Wide>("ba"));
+    CHECK(!registry::get<Wide>("abcdefgi"));
+
+    std::size_t visited = 0;
+    registry::for_each<Wide>([&](const property&) { ++visited; });
+    CHECK(visited == names.size());
+
+    // Registering a name again replaces the property and adds nothing.
+    CHECK(!registry::get<Wide>("p7xxxxxxx").is_read_only());
+    wide.prop("p7xxxxxxx", &Wide::v, true);
+    CHECK(registry::get<Wide>("p7xxxxxxx").is_read_only());
+    visited = 0;
+    registry::for_each<Wide>([&](const property&) { ++visited; });
+    CHECK(visited == names.size());
+    Wide w;
+    CHECK(registry::get<Wide>("p299").set(&w, 4) && w.v == 4);
+}
+
 struct Impostor { int v = 0; };
 
 static void test_named_classes() {
@@ -643,6 +801,9 @@ int main() {
     test_lookup_by_string_view();
     test_for_each_diamond();
     test_for_each_deep_chain();
+    test_many_names();
+    test_hashed_name();
+    test_typed_property();
     test_named_classes();
     test_object_ref();
     test_any();

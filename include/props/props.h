@@ -4,6 +4,8 @@
 
 #include <any>
 #include <cerrno>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <functional>
 #include <istream>
@@ -18,7 +20,6 @@
 #include <type_traits>
 #include <typeindex>
 #include <typeinfo>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -323,6 +324,123 @@ class property;
 
 struct void_type {};
 
+// Properties by name: an open-addressing hash table that is at most half
+// full, so a lookup usually ends at the first slot it tries. It does not own
+// the names; they must outlive it.
+class name_index {
+public:
+	// Reads the name eight bytes at a time, so a name of up to eight
+	// characters costs one multiplication. Usable in a constant expression.
+	static constexpr std::uint32_t hash(std::string_view name) {
+		const std::uint64_t k = 0x9E3779B97F4A7C15ull;
+		const char* p = name.data();
+		std::size_t n = name.size();
+		std::uint64_t h = n * k;
+		while (n > 8) {
+			h = (h ^ load64(p)) * k;
+			h ^= h >> 32;
+			p += 8;
+			n -= 8;
+		}
+		// The last one to eight characters. The two reads overlap when there
+		// are fewer than eight; the length mixed in above tells such names apart.
+		std::uint64_t tail = 0;
+		if (n >= 4) {
+			tail = (load32(p) << 32) | load32(p + n - 4);
+		} else if (n > 0) {
+			tail = (byte(p[0]) << 16) | (byte(p[n >> 1]) << 8) | byte(p[n - 1]);
+		}
+		h = (h ^ tail) * k;
+		return static_cast<std::uint32_t>(h >> 32);
+	}
+
+	// `h` must be hash(name).
+	const property* find(std::string_view name, std::uint32_t h) const {
+		if (slots.empty()) return nullptr;
+		const std::size_t mask = slots.size() - 1;
+		for (std::size_t i = h & mask;; i = (i + 1) & mask) {
+			const slot_t& slot = slots[i];
+			if (!slot.prop) return nullptr;
+			if (slot.hash == h && slot.name == name) return slot.prop;
+		}
+	}
+
+	// Adds the name, or replaces the property it leads to. `prop` must not be null.
+	void set(std::string_view name, const property* prop) {
+		if ((count + 1) * 2 > slots.size()) grow();
+		if (place(name, hash(name), prop)) ++count;
+	}
+
+	void clear() {
+		slots.clear();
+		count = 0;
+	}
+
+	std::size_t size() const { return count; }
+
+private:
+	// Byte by byte, so that they work in a constant expression; compilers turn each into one load.
+	static constexpr std::uint64_t byte(char c) { return static_cast<unsigned char>(c); }
+	static constexpr std::uint64_t load32(const char* p) {
+		return byte(p[0]) | (byte(p[1]) << 8) | (byte(p[2]) << 16) | (byte(p[3]) << 24);
+	}
+	static constexpr std::uint64_t load64(const char* p) { return load32(p) | (load32(p + 4) << 32); }
+
+	struct slot_t {
+		std::string_view name;
+		const property* prop = nullptr; // null marks a free slot
+		std::uint32_t hash = 0;
+	};
+
+	// Returns true when the name was new.
+	bool place(std::string_view name, std::uint32_t h, const property* prop) {
+		const std::size_t mask = slots.size() - 1;
+		for (std::size_t i = h & mask;; i = (i + 1) & mask) {
+			slot_t& slot = slots[i];
+			if (!slot.prop) {
+				slot.name = name;
+				slot.prop = prop;
+				slot.hash = h;
+				return true;
+			}
+			if (slot.hash == h && slot.name == name) {
+				slot.prop = prop;
+				return false;
+			}
+		}
+	}
+
+	void grow() {
+		std::vector<slot_t> old(slots.empty() ? 8 : slots.size() * 2);
+		old.swap(slots);
+		for (const slot_t& slot : old) {
+			if (slot.prop) place(slot.name, slot.hash, slot.prop);
+		}
+	}
+
+	std::vector<slot_t> slots; // size is zero or a power of two
+	std::size_t count = 0;
+};
+
+// A property name with its hash. Made from a literal with the _name suffix,
+// the hash is computed by the compiler:
+//
+//     using namespace props::literals;
+//     const props::property& p = props::registry::get<A>("value"_name);
+//
+// It does not own the text.
+struct hashed_name {
+	constexpr explicit hashed_name(std::string_view text) : text(text), hash(name_index::hash(text)) {}
+	std::string_view text;
+	std::uint32_t hash;
+};
+
+namespace literals {
+	constexpr hashed_name operator""_name(const char* text, std::size_t size) {
+		return hashed_name(std::string_view(text, size));
+	}
+}
+
 // What the registry knows about one class.
 struct class_record_t {
 
@@ -338,15 +456,12 @@ struct class_record_t {
 	class_record_t(const std::type_info& ti) : ti(ti) {}
 	std::map<std::string, std::shared_ptr<property> > properties;
 
-	// The same properties by hashed name, for lookup. The keys point into the
-	// names held by `properties`. registry::class_builder keeps the two in
+	// The same properties by hashed name, for lookup. The names point into
+	// those held by `properties`. registry::class_builder keeps the two in
 	// step; code that changes `properties` itself must do the same.
-	std::unordered_map<std::string_view, const property*> index;
+	name_index index;
 
-	const property* find(std::string_view name) const {
-		auto it = index.find(name);
-		return it == index.end() ? nullptr : it->second;
-	}
+	const property* find(std::string_view name) const { return index.find(name, name_index::hash(name)); }
 	const std::type_info& ti;
 
 	// The name given with registry::class_<T>("name"); empty when none was given.
@@ -421,6 +536,33 @@ namespace aux {
 		return nullptr;
 	}
 
+	// True when `from` describes the class `to` or a class registered as derived from it.
+	inline bool is_or_derives_from(const class_record_t* from, const std::type_info& to) {
+		if (!from) return false;
+		if (from->ti == to) return true;
+		for (const class_record_t::base_t& b : from->base_classes) {
+			if (is_or_derives_from(b.record, to)) return true;
+		}
+		return false;
+	}
+
+	typedef const void* (*upcast_fn)(const void*);
+
+	// Records the conversions that lead from the class `from` describes to its
+	// base class `to`, the same way upcast would go. Returns false when there
+	// is no way or it is longer than `max` steps; `count` is then unchanged.
+	inline bool upcast_path(const class_record_t* from, const std::type_info& to, upcast_fn* path, std::size_t max, std::size_t& count) {
+		if (!from) return false;
+		if (from->ti == to) return true;
+		if (count == max) return false;
+		for (const class_record_t::base_t& b : from->base_classes) {
+			path[count++] = b.upcast;
+			if (upcast_path(b.record, to, path, max, count)) return true;
+			--count;
+		}
+		return false;
+	}
+
 	// The records registry::for_each has visited so far. Holds the first 16
 	// without allocating; a larger hierarchy spills into the vector.
 	struct visited_t {
@@ -442,8 +584,9 @@ namespace aux {
 		}
 
 		bool has_name(const std::string& name) const {
+			const std::uint32_t hash = name_index::hash(name);
 			for (std::size_t i = 0; i < count; ++i) {
-				if (at(i)->find(name)) return true;
+				if (at(i)->index.find(name, hash)) return true;
 			}
 			return false;
 		}
@@ -455,8 +598,13 @@ namespace aux {
 	template<class F>
 	void visit_properties(const class_record_t& rec, visited_t& visited, F& fn) {
 		if (visited.has(&rec)) return;
-		for (const auto& entry : rec.properties) {
-			if (!visited.has_name(entry.first)) fn(*entry.second);
+		if (visited.count == 0) {
+			// The first class: nothing can hide its properties.
+			for (const auto& entry : rec.properties) fn(*entry.second);
+		} else {
+			for (const auto& entry : rec.properties) {
+				if (!visited.has_name(entry.first)) fn(*entry.second);
+			}
 		}
 		visited.add(&rec);
 		for (const class_record_t::base_t& b : rec.base_classes) {
@@ -466,12 +614,16 @@ namespace aux {
 
 	// Finds a property by name in `rec`, then in its base classes in the order
 	// they were registered. Returns null when there is none.
-	inline const property* find_property(const class_record_t& rec, std::string_view name) {
-		if (const property* own = rec.find(name)) return own;
+	inline const property* find_property(const class_record_t& rec, std::string_view name, std::uint32_t hash) {
+		if (const property* own = rec.index.find(name, hash)) return own;
 		for (const class_record_t::base_t& b : rec.base_classes) {
-			if (const property* found = find_property(*b.record, name)) return found;
+			if (const property* found = find_property(*b.record, name, hash)) return found;
 		}
 		return nullptr;
+	}
+
+	inline const property* find_property(const class_record_t& rec, std::string_view name) {
+		return find_property(rec, name, name_index::hash(name));
 	}
 }
 
@@ -506,6 +658,11 @@ public:
 
 	const property& get(const char* name) const {
 		return name ? get(std::string_view(name)) : class_record_t::empty_property();
+	}
+
+	const property& get(hashed_name name) const {
+		const property* p = rec ? aux::find_property(*rec, name.text, name.hash) : nullptr;
+		return p ? *p : class_record_t::empty_property();
 	}
 
 	// Same as registry::for_each<T>(fn) for the class this describes.
@@ -733,6 +890,12 @@ public:
 	std::string atributes;
 	prop_holder::data_type_t data_type;
 
+	// The holder as one of value type V; null when the property is empty or V is not exactly value_type.
+	template<class V>
+	const prop_holder_v<V>* holder_as() const {
+		return holder && typeid(V) == value_type ? static_cast<const prop_holder_v<V>*>(holder.get()) : nullptr;
+	}
+
 private:
 
 	// The part of `*owner` that is the class this property was registered for.
@@ -778,6 +941,69 @@ private:
 	}
 
 	std::unique_ptr<prop_holder> holder;
+};
+
+// A property whose owner class T and value type V were checked once, when it
+// was made, so that each access is a single virtual call. V must be exactly
+// the property's value type: nothing is converted. Get one from
+// registry::get<T, V>(name) and keep it; it is cheap to copy. An empty one
+// tests false. It refers to the property, so it lives no longer than a
+// reference returned by registry::get<T>(name) would.
+template<class T, class V>
+class typed_property {
+public:
+	typed_property() = default;
+
+	// Empty when `p` is empty, V is not its value type, or T is neither the
+	// class it was registered for nor registered as derived from it.
+	explicit typed_property(const property& p) {
+		const prop_holder_v<V>* h = p.template holder_as<V>();
+		if (!h) return;
+		if (typeid(T) == p.owner_type) {
+			holder = h;
+		} else if (aux::upcast_path(aux::record_of<T>(), p.owner_type, steps, max_steps, step_count)) {
+			holder = h;
+		} else if (aux::is_or_derives_from(aux::record_of<T>(), p.owner_type)) {
+			holder = h;
+			owner_type = &p.owner_type;
+		}
+	}
+
+	explicit operator bool() const { return holder != nullptr; }
+
+	// True when set always fails.
+	bool is_read_only() const { return !holder || holder->read_only; }
+
+	// Returns a value-initialised V when this is empty or `owner` is null.
+	V get(const T* owner) const {
+		const void* source = adjust(owner);
+		return source ? holder->get_value(source) : V();
+	}
+
+	// Returns true only when the value was written.
+	bool set(T* owner, const V& value) const {
+		void* target = const_cast<void*>(adjust(owner));
+		return target ? holder->set_value(target, value) : false;
+	}
+
+private:
+	const void* adjust(const T* owner) const {
+		if (!holder || !owner) return nullptr;
+		if (!step_count && !owner_type) return owner; // the property is T's own
+		const void* p = owner;
+		for (std::size_t i = 0; i < step_count; ++i) p = steps[i](p);
+		return owner_type ? aux::upcast(aux::record_of<T>(), *owner_type, p) : p;
+	}
+
+	enum { max_steps = 4 };
+
+	const prop_holder_v<V>* holder = nullptr;
+	// For a property of a base class of T: the conversions from T to that
+	// base, found once. A base more than max_steps levels away is searched
+	// for on every access instead, through owner_type.
+	aux::upcast_fn steps[max_steps] = {};
+	std::size_t step_count = 0;
+	const std::type_info* owner_type = nullptr;
 };
 
 inline const property& class_record_t::empty_property() {
@@ -857,7 +1083,7 @@ struct registry {
 	private:
 		class_builder& add(const char* name, std::shared_ptr<property> p) {
 			auto entry = rec->properties.insert_or_assign(name ? name : "", std::move(p)).first;
-			rec->index[entry->first] = entry->second.get();
+			rec->index.set(entry->first, entry->second.get());
 			return *this;
 		}
 
@@ -930,6 +1156,33 @@ struct registry {
 		if (!rec) return class_record_t::empty_property();
 
 		const property* p = aux::find_property(*rec, name);
+		return p ? *p : class_record_t::empty_property();
+	}
+
+	// The property as a typed_property<T, V>: empty when there is none of that
+	// name or V is not exactly its value type.
+	template<class T, class V>
+	static typed_property<T, V> get(std::string_view name) {
+		return typed_property<T, V>(get<T>(name));
+	}
+
+	template<class T, class V>
+	static typed_property<T, V> get(const char* name) {
+		return typed_property<T, V>(get<T>(name));
+	}
+
+	template<class T, class V>
+	static typed_property<T, V> get(hashed_name name) {
+		return typed_property<T, V>(get<T>(name));
+	}
+
+	// The same for a name whose hash is already known, such as "value"_name.
+	template<class T>
+	static const property& get(hashed_name name) {
+		const class_record_t* rec = aux::record_of<T>();
+		if (!rec) return class_record_t::empty_property();
+
+		const property* p = aux::find_property(*rec, name.text, name.hash);
 		return p ? *p : class_record_t::empty_property();
 	}
 

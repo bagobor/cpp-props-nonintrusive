@@ -94,6 +94,30 @@ _Behaviour:_
 - `props::registry::get` takes the name as a string literal, a `std::string` or a `std::string_view`.
 - `property` cannot be copied. Keep the reference: `const props::property& p = props::registry::get<A>("value");`.
 
+_Faster access:_
+
+`registry::get<A>("value")` hashes the name on every call, and `p.get<A, int>(&a)` checks both types on every call. Two additions move that work out of the loop.
+
+```c++
+using namespace props::literals;
+
+// The name is hashed when the program is compiled.
+const props::property& p = props::registry::get<A>("value"_name);
+
+// The class and the value type are checked once, here.
+props::typed_property<A, int> value = props::registry::get<A, int>("value");
+if (!value) return;
+
+int v = value.get(&a);
+value.set(&a, v + 1);
+```
+
+- `"value"_name` is a `props::hashed_name`. `registry::get` and `class_info::get` accept one in place of the name. `props::hashed_name(text)` makes one from text known only at run time, to hash a name once and look it up many times.
+- `registry::get<A, V>(name)` returns a `props::typed_property<A, V>`. It tests false when the name is not registered or `V` is not exactly the property's value type; nothing is converted.
+- `get` returns a value-initialised `V` and `set` returns `false` for an empty one, a null owner or a read-only property.
+- It works for a property of a base class, and remembers the way from `A` to that base.
+- It holds a few pointers, is cheap to copy, and is valid for as long as the `property` it was made from.
+
 _Without the class at compile time:_
 
 A class can be registered under a name and found by it later. An object and its class travel together as a `props::object_ref`, and a value as a `std::any`, so an editor, a console or a loader needs no code written for a particular class.
@@ -175,26 +199,32 @@ _Benchmarks:_
 
 Reading and writing one `int` member, compared with plain member access, a hand-written `unordered_map` + `std::function` table, and `entt::meta` from EnTT 3.14.
 
-Sample results (Apple M5, Apple Clang 21, `-O3`, CPU time per operation, median of seven repetitions):
+Sample results (Apple M5, Apple Clang 21, `-O3`, CPU time per operation):
 
 | Operation | Direct | Table | Props | EnTT |
 | --- | ---: | ---: | ---: | ---: |
-| Get, property looked up once | 0.3 ns | 0.8 ns | 2.1 ns | 30 ns |
-| Get, looked up by name each time | | 7 ns | 11 ns | 37 ns |
-| Set, property looked up once | 0.2 ns | 0.7 ns | 2.1 ns | 49 ns |
-| Set, looked up by name each time | | | 10 ns | |
-| Lookup of a property by name | | | 8 ns | 7 ns |
-| Lookup of a class by name | | | 5.6 ns | 13 ns |
-| Get through an `object_ref`, looked up once | | | 2.6 ns | |
-| Set through an `object_ref`, looked up once | | | 2.8 ns | |
-| Get as `std::any`, looked up once | | | 4.1 ns | |
-| Set from `std::any`, looked up once | | | 5.2 ns | |
-| Get a base-class property, looked up once | | | 5.4 ns | |
-| Get an `int` as `std::string` | | | 6.5 ns | |
-| Set an `int` from `std::string` | | | 11 ns | |
-| `for_each` over 10 properties | | | 12 ns | |
+| Get, property looked up once | 0.3 ns | 1.0 ns | 2.6 ns | 40 ns |
+| Get through a `typed_property` | | | 1.4 ns | |
+| Get, looked up by name each time | | 10 ns | 8 ns | |
+| Get, looked up by a compile-time hashed name each time | | | 6.6 ns | 50 ns |
+| Set, property looked up once | 0.3 ns | 1.0 ns | 2.9 ns | 66 ns |
+| Set through a `typed_property` | | | 1.8 ns | |
+| Set, looked up by name each time | | | 8 ns | 79 ns |
+| Lookup of a property by name | | | 5.8 ns | 12 ns |
+| Lookup of a property by a compile-time hashed name | | | 4.7 ns | 10 ns |
+| Lookup of a name that is not registered | | | 6.6 ns | 18 ns |
+| Lookup of a class by name | | | 7.6 ns | 20 ns |
+| Get through an `object_ref`, looked up once | | | 3.5 ns | |
+| Set through an `object_ref`, looked up once | | | 3.7 ns | |
+| Get as `std::any`, looked up once | | | 5.1 ns | |
+| Set from `std::any`, looked up once | | | 7.3 ns | |
+| Get a base-class property, looked up once | | | 6.7 ns | 46 ns |
+| Get a base-class property through a `typed_property` | | | 2.2 ns | |
+| Get an `int` as `std::string` | | | 8.3 ns | |
+| Set an `int` from `std::string` | | | 15 ns | |
+| `for_each` over 10 properties | | | 16 ns | 11 ns |
 
-An empty cell was not measured. EnTT's get and set always pass the value in its type-erased `meta_any`, so the `std::any` rows are the closest comparison to the EnTT column. Other programs were running on the laptop during the measurement and repeated passes differ by up to a quarter, so read the figures as rough proportions. The EnTT side uses the documented calls and has not been tuned. [benchmarks/README.md](benchmarks/README.md) has every benchmark, what the numbers mean, and how to run them yourself.
+An empty cell was not measured. All rows come from one run, so they compare with each other. The laptop was busy with other programs during it, which made everything about a third slower than on a quiet machine; each figure is the lowest median of eight passes. EnTT identifies a name by its hash. In the row "Lookup of a property by name" both libraries hash the name at run time; in every other row EnTT's name is a `"value"_hs` literal hashed at compile time, even where the props name is hashed at run time. EnTT's get and set always pass the value in its type-erased `meta_any`, so the `std::any` rows are the closest comparison to the EnTT column. EnTT is faster at visiting every property. The EnTT side uses the documented calls and has not been tuned. [benchmarks/README.md](benchmarks/README.md) has every benchmark, what the numbers mean, and how to run them yourself.
 
 _Layout:_
 
