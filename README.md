@@ -127,6 +127,7 @@ On Windows, CMake generates the Visual Studio solution; open the folder in Visua
 | --- | --- | --- |
 | `PROPS_BUILD_TESTS` | on when props is the top-level project | build `tests/` |
 | `PROPS_BUILD_EXAMPLES` | on when props is the top-level project | build `examples/` |
+| `PROPS_BUILD_BENCHMARKS` | off | build `benchmarks/`; downloads Google Benchmark and EnTT |
 | `PROPS_INSTALL` | on when props is the top-level project | generate install rules |
 
 _Layout:_
@@ -136,6 +137,7 @@ _Layout:_
 - `examples/serialize`: save any registered class to `name=value` text and load it back
 - `examples/inheritance`: properties of base classes found through derived ones
 - `examples/config`: settings changed by `name=value` arguments, with ranges and help text taken from the attribute string
+- `benchmarks`: timings against direct access, a hand-written table and `entt::meta`; see [benchmarks/README.md](benchmarks/README.md)
 - `tests`: the tests; `tests/package` checks an installed copy with `find_package`
 
 _Roadmap:_

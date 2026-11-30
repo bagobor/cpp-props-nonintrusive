@@ -11,6 +11,7 @@ endif()
 
 option(PROPS_BUILD_TESTS "Build the props tests" ${PROPS_IS_TOP_LEVEL})
 option(PROPS_BUILD_EXAMPLES "Build the props examples" ${PROPS_IS_TOP_LEVEL})
+option(PROPS_BUILD_BENCHMARKS "Build the props benchmarks (downloads Google Benchmark)" OFF)
 option(PROPS_INSTALL "Generate install rules for props" ${PROPS_IS_TOP_LEVEL})
 
 include(GNUInstallDirs)
@@ -39,6 +40,10 @@ endif()
 
 if(PROPS_BUILD_EXAMPLES)
   add_subdirectory(examples)
+endif()
+
+if(PROPS_BUILD_BENCHMARKS)
+  add_subdirectory(benchmarks)
 endif()
 
 if(PROPS_INSTALL)
