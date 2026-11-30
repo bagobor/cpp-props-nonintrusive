@@ -60,8 +60,14 @@ Apple M5 (MacBook Air), Apple Clang 21, `-O3`, CPU time per operation. All figur
 | `Lookup_EnTT_Missing` | 18 ns |
 | `Lookup_Props_Class` | 7.6 ns |
 | `Lookup_EnTT_Class` | 20 ns |
-| `ForEach_EnTT` (10 data members) | 11 ns |
-| `ForEach_Props` (10 properties) | 16 ns |
+| `ForEach_Props` (10 properties) | 7 ns |
+| `ForEach_EnTT` (10 data members) | 9 ns |
+| `ForEach_Props_100` | 78 ns |
+| `ForEach_EnTT_100` | 82 ns |
+| `ForEach_Props_100_Get` | 154 ns |
+| `ForEach_EnTT_100_Get` | 2900 ns |
+
+The six `ForEach` rows were measured in a later run of the same kind.
 
 ## What the numbers say
 
@@ -75,5 +81,6 @@ Apple M5 (MacBook Air), Apple Clang 21, `-O3`, CPU time per operation. All figur
 - A property registered on a base class costs more than twice as much as one registered on the class itself, because each access walks the list of bases to adjust the pointer. A `typed_property` finds that way once and keeps it, so the same access costs about 2 ns.
 - `for_each` does not allocate for a hierarchy of up to 16 classes.
 - EnTT's lookups cost about twice as much as this library's: 10 ns against 5 ns for a name hashed at compile time, 18 ns against 7 ns for a name that is not there, 20 ns against 8 ns for a class.
-- EnTT visits ten data members in 11 ns, faster than `for_each` here at 16 ns. `for_each` also checks each base-class name against the names a derived class redefines; EnTT's loop in this benchmark does not.
+- Visiting every property costs the same in both libraries, a little under a nanosecond each: 78 ns against 82 ns for a hundred. Each class keeps its properties in one block of memory beside the ordered map, and `for_each` walks that block. Before this, it walked the map and took 175 ns for a hundred.
+- Visiting a hundred properties and reading each one takes 154 ns here and about 2900 ns in EnTT, the same ratio as a single get.
 - EnTT's get and set are slower here, by 10 to 25 times. They go through `meta_any`, which does more than this library does: it can hold any type, convert between them, and call functions. The EnTT side uses the documented calls and has not been tuned.

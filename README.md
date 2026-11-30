@@ -222,9 +222,11 @@ Sample results (Apple M5, Apple Clang 21, `-O3`, CPU time per operation):
 | Get a base-class property through a `typed_property` | | | 2.2 ns | |
 | Get an `int` as `std::string` | | | 8.3 ns | |
 | Set an `int` from `std::string` | | | 15 ns | |
-| `for_each` over 10 properties | | | 16 ns | 11 ns |
+| `for_each` over 10 properties | | | 7 ns | 9 ns |
+| `for_each` over 100 properties | | | 78 ns | 82 ns |
+| `for_each` over 100 properties, reading each | | | 154 ns | 2900 ns |
 
-An empty cell was not measured. All rows come from one run, so they compare with each other. The laptop was busy with other programs during it, which made everything about a third slower than on a quiet machine; each figure is the lowest median of eight passes. EnTT identifies a name by its hash. In the row "Lookup of a property by name" both libraries hash the name at run time; in every other row EnTT's name is a `"value"_hs` literal hashed at compile time, even where the props name is hashed at run time. EnTT's get and set always pass the value in its type-erased `meta_any`, so the `std::any` rows are the closest comparison to the EnTT column. EnTT is faster at visiting every property. The EnTT side uses the documented calls and has not been tuned. [benchmarks/README.md](benchmarks/README.md) has every benchmark, what the numbers mean, and how to run them yourself.
+An empty cell was not measured. All rows come from one run, so they compare with each other. The laptop was busy with other programs during it, which made everything about a third slower than on a quiet machine; each figure is the lowest median of eight passes. EnTT identifies a name by its hash. In the row "Lookup of a property by name" both libraries hash the name at run time; in every other row EnTT's name is a `"value"_hs` literal hashed at compile time, even where the props name is hashed at run time. EnTT's get and set always pass the value in its type-erased `meta_any`, so the `std::any` rows are the closest comparison to the EnTT column. The three `for_each` rows were measured in a later run of the same kind. The EnTT side uses the documented calls and has not been tuned. [benchmarks/README.md](benchmarks/README.md) has every benchmark, what the numbers mean, and how to run them yourself.
 
 _Layout:_
 

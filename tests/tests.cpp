@@ -423,6 +423,33 @@ struct Unregistered { int v = 0; };
 
 struct Trio : Animal, Chain<19>, Tagged { int own = 7; };
 
+struct Twice : Tagged { int a = 1; int b = 2; int c = 3; };
+
+// for_each visits the properties in name order, and sees a property that was
+// registered again under the same name, with or without a base class.
+static void test_for_each_after_reregistration() {
+    registry::class_<Twice>().prop("z", &Twice::a).prop("m", &Twice::b).prop("a", &Twice::c);
+    registry::class_<Twice>().prop("m", &Twice::c, true);
+
+    for (int with_base = 0; with_base < 2; ++with_base) {
+        if (with_base) registry::class_<Twice>().base<Tagged>(); // only to take the other path
+        std::string order;
+        int seen = 0;
+        registry::for_each<Twice>([&](const property& p) {
+            ++seen;
+            if (p.owner_type != typeid(Twice)) return;
+            order += p.name;
+            CHECK(&p == &registry::get<Twice>(p.name));
+            if (p.name == "m") CHECK(p.is_read_only());
+        });
+        CHECK(order == "amz");
+        CHECK(seen == 3 + with_base);
+        int by_info = 0;
+        registry::type_of<Twice>().for_each([&](const property&) { ++by_info; });
+        CHECK(by_info == seen);
+    }
+}
+
 static void test_hashed_name() {
     using namespace props::literals;
 
@@ -802,6 +829,7 @@ int main() {
     test_for_each_diamond();
     test_for_each_deep_chain();
     test_many_names();
+    test_for_each_after_reregistration();
     test_hashed_name();
     test_typed_property();
     test_named_classes();
