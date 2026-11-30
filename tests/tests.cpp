@@ -6,6 +6,9 @@
 #include <string>
 #include <type_traits>
 
+using props::property;
+using props::registry;
+
 int other_tu_lookup(); // tests/other_tu.cpp: proves props.h can be included twice
 
 static int failures = 0;
@@ -39,7 +42,46 @@ struct S : Base {
     int twice() const { return i * 2; }
 };
 
+// A hierarchy where each class registers only its own properties.
+struct Animal {
+    int legs = 4;
+    std::string sound = "generic";
+    std::string name = "animal";
+};
+
+struct Tagged {
+    int tag = 0;
+};
+
+// Tagged is a second base, so its part of a Dog does not start where the Dog does.
+struct Dog : Animal, Tagged {
+    int tricks = 0;
+    std::string name = "dog";
+};
+
+struct Puppy : Dog {
+    int age_weeks = 8;
+};
+
+struct Stray : Animal {}; // derived, but never registered
+
 static void register_types() {
+    registry::class_<Animal>()
+        .prop("legs", &Animal::legs)
+        .prop("sound", &Animal::sound)
+        .prop("name", &Animal::name);
+    registry::class_<Tagged>()
+        .prop("tag", &Tagged::tag);
+    registry::class_<Dog>()
+        .base<Animal>()
+        .base<Tagged>()
+        .base<Tagged>() // naming a base twice is harmless
+        .prop("tricks", &Dog::tricks)
+        .prop("name", &Dog::name);
+    registry::class_<Puppy>()
+        .base<Dog>()
+        .prop("age_weeks", &Puppy::age_weeks);
+
     registry::class_<S>()
         .base<Base>()
         .prop("i", &S::i)
@@ -91,6 +133,61 @@ static void test_inherited_member() {
     CHECK(registry::get<S>("bx").get<S, int>(&o) == 99);
     CHECK(registry::get<S>("base").set(&o, 5));
     CHECK(o.bx == 5);
+}
+
+static void test_base_class_properties() {
+    Puppy p;
+
+    // found one and two levels up
+    CHECK(static_cast<bool>(registry::get<Dog>("legs")));
+    CHECK(static_cast<bool>(registry::get<Puppy>("legs")));
+    CHECK(static_cast<bool>(registry::get<Puppy>("tricks")));
+    CHECK(!registry::get<Puppy>("nope"));
+    CHECK(!registry::get<Animal>("tricks")); // lookup never goes down to derived classes
+
+    // usable through the derived class, typed and as text
+    CHECK(registry::get<Puppy>("legs").set(&p, 3));
+    CHECK(p.legs == 3);
+    CHECK(registry::get<Puppy>("legs").get<Puppy, int>(&p) == 3);
+    CHECK(registry::get<Puppy>("legs").set(&p, "2"));
+    CHECK(p.legs == 2);
+    CHECK(registry::get<Puppy>("sound").set(&p, "yip yip"));
+    CHECK(p.sound == "yip yip");
+    CHECK(registry::get<Puppy>("sound").get<Puppy, std::string>(&p) == "yip yip");
+    CHECK(registry::get<Puppy>("tricks").set(&p, 5));
+    CHECK(p.tricks == 5);
+
+    // a base that is not at the start of the object
+    CHECK(registry::get<Puppy>("tag").set(&p, 77));
+    CHECK(p.tag == 77);
+    CHECK(p.legs == 2 && p.tricks == 5 && p.age_weeks == 8);
+    CHECK(registry::get<Puppy>("tag").get<Puppy, int>(&p) == 77);
+    CHECK(registry::get<Dog>("tag").get<Dog, std::string>(static_cast<Dog*>(&p)) == "77");
+
+    // a base class's property taken from the base also accepts a derived object
+    const property& legs = registry::get<Animal>("legs");
+    CHECK(legs.set(&p, 4));
+    CHECK(p.legs == 4);
+    const Puppy& cp = p;
+    CHECK(legs.get<Puppy, int>(&cp) == 4);
+
+    // the most derived registration of a name wins
+    CHECK(registry::get<Puppy>("name").set(&p, "rex"));
+    CHECK(p.Dog::name == "rex");
+    CHECK(p.Animal::name == "animal");
+    CHECK(registry::get<Animal>("name").get<Animal, std::string>(&p) == "animal");
+
+    // a derived class that never registered is not accepted
+    Stray s;
+    CHECK(!registry::get<Stray>("legs"));
+    CHECK(!legs.set(&s, 1));
+    CHECK(s.legs == 4);
+    CHECK(legs.set(static_cast<Animal*>(&s), 1));
+    CHECK(s.legs == 1);
+
+    // a derived class's property does not accept a base object
+    Animal a;
+    CHECK(!registry::get<Dog>("tricks").set(&a, 1));
 }
 
 static void test_wrong_owner_is_rejected() {
@@ -195,6 +292,7 @@ int main() {
     test_missing_property_is_falsy();
     test_same_type_roundtrip();
     test_inherited_member();
+    test_base_class_properties();
     test_wrong_owner_is_rejected();
     test_cross_type_numeric();
     test_bool_and_char();
