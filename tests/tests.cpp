@@ -227,7 +227,14 @@ static void test_for_each() {
     CHECK(count == 0);
 }
 
-static void test_auto_register() {
+static void test_is_read_only() {
+    props::registry::class_<Point>().prop("x", &Point::x).prop("y_ro", &Point::y, true);
+    CHECK(!props::registry::get<Point>("x").is_read_only());
+    CHECK(props::registry::get<Point>("y_ro").is_read_only());
+    CHECK(props::registry::get<Point>("no_such").is_read_only());
+}
+
+void test_auto_register() {
     CHECK(Auto::reg_calls == 1); // ran before main, once
     Auto a;
     Auto b;
@@ -340,6 +347,7 @@ int main() {
     test_inherited_member();
     test_base_class_properties();
     test_for_each();
+    test_is_read_only();
     test_auto_register();
     test_wrong_owner_is_rejected();
     test_cross_type_numeric();

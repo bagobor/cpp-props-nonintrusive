@@ -10,3 +10,6 @@ function(props_add_example name)
 endfunction()
 
 props_add_example(basic basic/main.cpp)
+props_add_example(serialize serialize/main.cpp)
+props_add_example(inheritance inheritance/main.cpp)
+props_add_example(config config/main.cpp)
