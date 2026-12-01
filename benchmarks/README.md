@@ -21,7 +21,7 @@ Configuring downloads Google Benchmark 1.9.1 and EnTT 3.14.0. Pass `-DPROPS_BENC
 
 ## Sample results
 
-Apple M5 (MacBook Air), Apple Clang 21, `-O3`, CPU time per operation. All figures come from one run of eight passes, five repetitions each; a figure is the lowest of the eight medians. The laptop was busy with other programs during the run, which made everything about a third slower than on a quiet machine, so read these as proportions, not exact figures. Run the benchmarks on your own machine before drawing conclusions.
+Apple M5 (MacBook Air), Apple Clang 21, `-O3`, CPU time per operation. All figures except the six `ForEach` rows come from one run of eight passes, five repetitions each; a figure is the lowest of the eight medians. The laptop was busy with other programs during the run, which made everything about a third slower than on a quiet machine, so read these as proportions, not exact figures. Run the benchmarks on your own machine before drawing conclusions.
 
 | Benchmark | CPU time |
 | --- | ---: |
