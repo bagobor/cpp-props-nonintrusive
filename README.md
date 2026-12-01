@@ -1,8 +1,8 @@
 _Intro:_
 
-Once I've been working on a MMORPG PC project based on modified version of Reality Engine (more info http://www.artificialstudios.com/features.php). 
-Engine architecture was centered around Actor class and its derivatives. 
-And serialization was done via stored list of class propterties ie something like 
+I once worked on an MMORPG for PC, built on a modified version of Reality Engine (more info: http://www.artificialstudios.com/features.php).
+The engine architecture was centred on the Actor class and its derivatives.
+Serialization was done through a list of properties stored in every object, something like
 ```c++
 class Actor {
    ...
@@ -10,7 +10,7 @@ class Actor {
    ...
 };
 ```
-and 
+and
 ```c++
 struct Property {
     std::string name;
@@ -18,13 +18,13 @@ struct Property {
 };
 ```
 
-So you can imaging having more than 10 properties only in base Actor class and some more in it's every derivatives and over 10k actors loaded ... 
-And it was targeted for 32bit :D
-Huge mess! 
-Not just memory allocation/fragmentation but loading/unloading times as well. 
+So imagine more than 10 properties in the base Actor class alone, some more in each of its derivatives, and over 10k actors loaded...
+And it targeted 32-bit :D
+A huge mess!
+Not just memory allocation and fragmentation, but loading and unloading times as well.
 
-So I can to idea create a lightweigh way to declare properties with storing this information inside the class itself. 
-And here we are ... 
+So I came up with the idea of a lightweight way to declare properties, one that keeps this information in the class itself.
+And here we are...
 
 _Example:_
 ```c++
@@ -63,6 +63,7 @@ private:
 
 ```c++
 A a;
+const props::property& p = props::registry::get<A>("value");
 p.set(&a, 2);
 p.set(&a, "5");
 
@@ -226,7 +227,7 @@ Sample results (Apple M5, Apple Clang 21, `-O3`, CPU time per operation):
 | `for_each` over 100 properties | | | 78 ns | 82 ns |
 | `for_each` over 100 properties, reading each | | | 154 ns | 2900 ns |
 
-An empty cell was not measured. All rows come from one run, so they compare with each other. The laptop was busy with other programs during it, which made everything about a third slower than on a quiet machine; each figure is the lowest median of eight passes. EnTT identifies a name by its hash. In the row "Lookup of a property by name" both libraries hash the name at run time; in every other row EnTT's name is a `"value"_hs` literal hashed at compile time, even where the props name is hashed at run time. EnTT's get and set always pass the value in its type-erased `meta_any`, so the `std::any` rows are the closest comparison to the EnTT column. The three `for_each` rows were measured in a later run of the same kind. The EnTT side uses the documented calls and has not been tuned. [benchmarks/README.md](benchmarks/README.md) has every benchmark, what the numbers mean, and how to run them yourself.
+An empty cell was not measured. All rows except the three `for_each` ones come from one run, so they compare with each other. The laptop was busy with other programs during that run, which made everything about a third slower than on a quiet machine; each figure is the lowest median of eight passes. EnTT identifies a name by its hash. In the row "Lookup of a property by name" both libraries hash the name at run time; in every other row EnTT's name is a `"value"_hs` literal hashed at compile time, even where the props name is hashed at run time. EnTT's get and set always pass the value in its type-erased `meta_any`, so the `std::any` rows are the closest comparison to the EnTT column. The three `for_each` rows come from a later run of the same kind. The EnTT side uses the documented calls and has not been tuned. [benchmarks/README.md](benchmarks/README.md) has every benchmark, what the numbers mean, and how to run them yourself.
 
 _Layout:_
 
