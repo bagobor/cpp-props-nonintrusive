@@ -151,6 +151,26 @@ props::registry::for_each_class([](props::class_info c) { std::cout << c.name() 
 - `get_any` returns the value in a `std::any` that holds the property's value type, or an empty one on failure.
 - `set_any` accepts that exact type, or an arithmetic or string type that converts without loss. Any other type is refused.
 
+Two more calls serve code that touches the same property of many objects, or reads values from text before any object exists:
+
+```c++
+const props::property& p = type.get("intensity");
+
+// The value type is checked once, here; the class comes from `type`.
+props::bound_property<float> intensity = props::bind_property<float>(type, p);
+if (intensity) {
+	float v = intensity.get(raw);		// raw: a void* to an object of that class
+	intensity.set(raw, v * 0.5f);
+}
+
+std::any half = p.parse("0.5");		// holds a float; empty when the text does not read as one
+p.set_any(light, half);
+```
+
+- `props::bind_property<V>(type, p)` returns a `props::bound_property<V>`: a `typed_property` for a class known only at run time. It tests false when `V` is not exactly the property's value type, or the class does not have the property. It remembers the way from the class to the base that registered the property, so `get` and `set` cost one virtual call.
+- `get` and `set` take an untyped pointer and trust it, as `bind` does. `get` returns a value-initialised `V` and `set` returns `false` for an empty accessor, a null pointer or a read-only property.
+- `p.parse(text)` reads text the way `set` reads it and returns the value in a `std::any` that holds the property's value type. It needs no object and works for a read-only property. The `std::any` is empty when the text is not one value of that type, or the type has no text form.
+
 _Use it in your project:_
 
 The library is one header, `include/props/props.h`, and needs C++17. Copy the header, or use CMake (3.14 or newer):

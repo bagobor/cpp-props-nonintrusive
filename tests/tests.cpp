@@ -564,6 +564,138 @@ static void test_typed_property() {
     CHECK(trio_tag.get(no_trio) == 0 && !trio_tag.set(no_trio, 1) && trio_far.get(no_trio) == 0);
 }
 
+// An enum with a text form of its own.
+enum class Mood { calm, loud };
+static std::ostream& operator<<(std::ostream& os, Mood m) { return os << (m == Mood::loud ? "loud" : "calm"); }
+static std::istream& operator>>(std::istream& is, Mood& m) {
+    std::string word;
+    if (is >> word) {
+        if (word == "calm") m = Mood::calm;
+        else if (word == "loud") m = Mood::loud;
+        else is.setstate(std::ios::failbit);
+    }
+    return is;
+}
+struct Moody { Mood mood = Mood::calm; };
+
+static void test_bound_property() {
+    using props::bind_property;
+    using props::bound_property;
+
+    // Registered on a base, reached from a class three bases down.
+    Chain<3> c;
+    const class_info type = registry::type_of<Chain<3>>();
+    const property& level0 = type.get("level0");
+    const bound_property<int> own = bind_property<int>(type, level0);
+    CHECK(own && !own.is_read_only());
+    static_cast<Chain<0>&>(c).own = 12;
+    CHECK(own.get(&c) == 12);
+    CHECK(own.get(&c) == level0.get<int>(type.bind(static_cast<void*>(&c))));
+    CHECK(own.set(&c, 34) && static_cast<Chain<0>&>(c).own == 34);
+    CHECK(level0.get<int>(type.bind(static_cast<void*>(&c))) == 34);
+    CHECK(static_cast<Chain<1>&>(c).own == 1 && static_cast<Chain<2>&>(c).own == 2 && c.own == 3); // nothing else was written
+    const Chain<3>& cc = c;
+    CHECK(own.get(&cc) == 34); // reading needs no pointer to non-const
+
+    // The class's own property.
+    const bound_property<int> level3 = bind_property<int>(type, type.get("level3"));
+    CHECK(level3 && level3.get(&c) == 3 && level3.set(&c, 30) && c.own == 30);
+
+    // A second base does not start where the object does.
+    Dog d;
+    const class_info dog = registry::type_of<Dog>();
+    const bound_property<int> tag = bind_property<int>(dog, dog.get("tag"));
+    CHECK(tag && tag.set(&d, 9) && d.tag == 9 && tag.get(&d) == 9);
+    Puppy pup;
+    const class_info puppy = registry::type_of<Puppy>();
+    const bound_property<int> pup_tag = bind_property<int>(puppy, puppy.get("tag"));
+    CHECK(pup_tag && pup_tag.set(&pup, 6) && pup.tag == 6 && pup_tag.get(&pup) == 6);
+    CHECK(pup.legs == 4 && pup.tricks == 0 && pup.age_weeks == 8);
+    const bound_property<std::string> pup_name = bind_property<std::string>(puppy, puppy.get("name"));
+    CHECK(pup_name && pup_name.get(&pup) == "dog" && pup_name.set(&pup, "rex") && static_cast<Dog&>(pup).name == "rex");
+    // A property of a base, bound through the derived class it was not looked up in.
+    CHECK(bind_property<int>(dog, registry::get<Animal>("legs")).get(&d) == 4);
+
+    // A base further away than the accessor records is still reached.
+    Chain<19> deep;
+    const class_info deep_type = registry::type_of<Chain<19>>();
+    const bound_property<int> far = bind_property<int>(deep_type, deep_type.get("level0"));
+    CHECK(far && far.set(&deep, 77) && far.get(&deep) == 77 && static_cast<Chain<0>&>(deep).own == 77);
+    Trio trio; // three bases; registered by test_typed_property
+    const class_info trio_type = registry::type_of<Trio>();
+    const bound_property<int> trio_far = bind_property<int>(trio_type, trio_type.get("level0"));
+    CHECK(trio_far && trio_far.set(&trio, 41) && static_cast<Chain<0>&>(trio).own == 41 && trio_far.get(&trio) == 41);
+    const bound_property<int> trio_tag = bind_property<int>(trio_type, trio_type.get("tag"));
+    CHECK(trio_tag && trio_tag.set(&trio, 31) && trio.tag == 31 && trio.legs == 4 && trio.own == 7);
+
+    // Getter and setter, getter only, const member, registered read-only.
+    S s;
+    const class_info s_type = registry::type_of<S>();
+    const bound_property<std::string> name = bind_property<std::string>(s_type, s_type.get("name"));
+    CHECK(name && name.set(&s, "carol") && s.name_ == "carol" && name.get(&s) == "carol");
+    const bound_property<int> twice = bind_property<int>(s_type, s_type.get("twice"));
+    CHECK(twice && twice.is_read_only() && twice.get(&s) == 2 && !twice.set(&s, 1));
+    const bound_property<float> k = bind_property<float>(s_type, s_type.get("k"));
+    CHECK(k && k.is_read_only() && k.get(&s) == 10.0f && !k.set(&s, 1.0f));
+    const bound_property<int> ro = bind_property<int>(s_type, s_type.get("ro"));
+    CHECK(ro && ro.is_read_only() && !ro.set(&s, 1) && s.ro == 3);
+
+    // The value type must match exactly: nothing is converted.
+    CHECK(!bind_property<long>(type, level0));
+    CHECK(!bind_property<double>(type, level0));
+    CHECK(!bind_property<std::string>(type, level0));
+    // The class must have the property.
+    CHECK(!bind_property<int>(registry::type_of<Animal>(), registry::get<Dog>("tricks"))); // an Animal is not a Dog
+    CHECK(!bind_property<int>(s_type, level0));
+    CHECK(!bind_property<int>(type, type.get("nope")));
+    CHECK(!bind_property<int>(class_info(), level0));
+    CHECK(!bind_property<int>(registry::type_of<Unregistered>(), level0));
+
+    // An invalid one, and a null object, fail quietly.
+    const bound_property<int> none;
+    CHECK(!none && none.is_read_only() && none.get(&c) == 0 && !none.set(&c, 1));
+    const bound_property<long> wrong = bind_property<long>(type, level0);
+    CHECK(wrong.get(&c) == 0 && !wrong.set(&c, 1) && static_cast<Chain<0>&>(c).own == 34);
+    CHECK(own.get(nullptr) == 0 && !own.set(nullptr, 1));
+}
+
+static void test_parse() {
+    const std::any half = registry::get<S>("f").parse("0.5");
+    CHECK(half.type() == typeid(float) && std::any_cast<float>(half) == 0.5f);
+    CHECK(!registry::get<S>("f").parse("nope").has_value());
+    CHECK(!registry::get<S>("f").parse("").has_value());
+    CHECK(!registry::get<S>("f").parse("0.5 and more").has_value());
+
+    const std::any number = registry::get<S>("i").parse("-42");
+    CHECK(number.type() == typeid(int) && std::any_cast<int>(number) == -42);
+    CHECK(!registry::get<S>("i").parse("4.5").has_value());
+    CHECK(!registry::get<S>("sh").parse("70000").has_value()); // a short cannot hold it
+    const std::any text = registry::get<S>("s").parse("two words");
+    CHECK(text.type() == typeid(std::string) && std::any_cast<std::string>(text) == "two words");
+    const std::any flag = registry::get<S>("flag").parse("true");
+    CHECK(flag.type() == typeid(bool) && std::any_cast<bool>(flag));
+
+    // The value's type is the property's, whatever the registration: an
+    // accessor pair, and a property that cannot be written.
+    const std::any name = registry::get<S>("name").parse("dave");
+    CHECK(name.type() == typeid(std::string) && std::any_cast<std::string>(name) == "dave");
+    const std::any k = registry::get<S>("k").parse("2.5");
+    CHECK(k.type() == typeid(float) && std::any_cast<float>(k) == 2.5f);
+
+    // An enum with stream operators.
+    registry::class_<Moody>().prop("mood", &Moody::mood);
+    const property& mood = registry::get<Moody>("mood");
+    const std::any loud = mood.parse("loud");
+    CHECK(loud.type() == typeid(Mood) && std::any_cast<Mood>(loud) == Mood::loud);
+    CHECK(!mood.parse("angry").has_value());
+    Moody m;
+    CHECK(mood.set_any(&m, loud) && m.mood == Mood::loud); // what parse gives, set_any takes
+
+    // No text form, and no property.
+    CHECK(!registry::get<S>("pt").parse("1 2").has_value());
+    CHECK(!registry::get<S>("nope").parse("1").has_value());
+}
+
 struct Wide { int v = 0; };
 
 // Many names of every length, so the name table grows several times and
@@ -835,6 +967,8 @@ int main() {
     test_named_classes();
     test_object_ref();
     test_any();
+    test_bound_property();
+    test_parse();
 
     registry::Clear();
     CHECK(!registry::get<S>("i"));

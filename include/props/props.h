@@ -189,6 +189,9 @@ namespace aux {
 		virtual std::any to_any(const void* owner) const = 0;
 		// Writes the value when `v` holds exactly the property's value type.
 		virtual bool from_any(void* owner, const std::any& v) const = 0;
+		// The value `text` reads as, in a std::any holding the property's value
+		// type; empty when the text is not one value of that type.
+		virtual std::any parse(const std::string& text) const { (void)text; return std::any(); }
 		bool read_only;
 	};
 
@@ -224,6 +227,16 @@ namespace aux {
 		bool from_any(void* owner, const std::any& v) const override {
 			const ValueType* exact = std::any_cast<ValueType>(&v);
 			return exact && owner ? set_value(owner, *exact) : false;
+		}
+
+		std::any parse(const std::string& text) const override {
+			if constexpr (std::is_default_constructible_v<ValueType>) {
+				ValueType v{};
+				return aux::from_text(text, v) ? std::any(std::move(v)) : std::any();
+			} else {
+				(void)text;
+				return std::any();
+			}
 		}
 	};
 
@@ -888,6 +901,15 @@ public:
 		return aux::any_to_text(v, text) && holder->from_string(target, text);
 	}
 
+	// Reads `text` into a value of value_type, the way set does for text, and
+	// returns it in a std::any; set_any takes it. No object is needed, and a
+	// read-only property parses too. Empty when the property is empty, the
+	// text is not exactly one value of that type, or the type has no text
+	// form.
+	std::any parse(const std::string& text) const {
+		return holder ? holder->parse(text) : std::any();
+	}
+
 	const std::type_info& owner_type;
 	const std::type_info& value_type;
 
@@ -1015,6 +1037,80 @@ private:
 	std::size_t step_count = 0;
 	const std::type_info* owner_type = nullptr;
 };
+
+// A property whose value type V was checked once, for objects of a class that
+// is known only at run time: what typed_property is when the class is a
+// class_info. Each access is a single virtual call, and V must be exactly the
+// property's value type. Get one from bind_property<V>(cls, p) and keep it;
+// it is cheap to copy. An empty one tests false. It lives no longer than `p`,
+// and no longer than the registration of `cls`.
+template<class V>
+class bound_property {
+public:
+	bound_property() = default;
+
+	// Empty when `cls` or `p` is empty, V is not the value type of `p`, or
+	// `cls` is neither the class `p` was registered for nor registered as
+	// derived from it.
+	bound_property(const class_info& cls, const property& p) {
+		const prop_holder_v<V>* h = p.template holder_as<V>();
+		const class_record_t* rec = cls.record();
+		if (!h || !rec) return;
+		if (rec->ti == p.owner_type) {
+			holder = h;
+		} else if (aux::upcast_path(rec, p.owner_type, steps, max_steps, step_count)) {
+			holder = h;
+		} else if (aux::is_or_derives_from(rec, p.owner_type)) {
+			holder = h;
+			record = rec;
+			owner_type = &p.owner_type;
+		}
+	}
+
+	explicit operator bool() const { return holder != nullptr; }
+
+	// True when set always fails.
+	bool is_read_only() const { return !holder || holder->read_only; }
+
+	// `object` must point to an object of the class given to bind_property:
+	// nothing here can check it. Returns a value-initialised V when this is
+	// empty or `object` is null.
+	V get(const void* object) const {
+		const void* source = adjust(object);
+		return source ? holder->get_value(source) : V();
+	}
+
+	// Returns true only when the value was written.
+	bool set(void* object, const V& value) const {
+		void* target = const_cast<void*>(adjust(object));
+		return target ? holder->set_value(target, value) : false;
+	}
+
+private:
+	const void* adjust(const void* object) const {
+		if (!holder || !object) return nullptr;
+		const void* p = object;
+		for (std::size_t i = 0; i < step_count; ++i) p = steps[i](p);
+		return owner_type ? aux::upcast(record, *owner_type, p) : p;
+	}
+
+	enum { max_steps = 4 };
+
+	const prop_holder_v<V>* holder = nullptr;
+	// For a property of a base class: the conversions from the bound class
+	// to that base, found once. A base more than max_steps levels away is
+	// searched for on every access instead, from `record` to `owner_type`.
+	aux::upcast_fn steps[max_steps] = {};
+	std::size_t step_count = 0;
+	const class_record_t* record = nullptr;
+	const std::type_info* owner_type = nullptr;
+};
+
+// The accessor for property `p` on objects of class `cls`. See bound_property.
+template<class V>
+bound_property<V> bind_property(const class_info& cls, const property& p) {
+	return bound_property<V>(cls, p);
+}
 
 inline const property& class_record_t::empty_property() {
 	static const property empty_one(typeid(void_type), typeid(void), nullptr, nullptr);
