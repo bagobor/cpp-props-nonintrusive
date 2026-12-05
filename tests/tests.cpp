@@ -589,6 +589,8 @@ static std::istream& operator>>(std::istream& is, Mood& m) {
 }
 struct Moody { Mood mood = Mood::calm; };
 
+struct Precise { long double v = 0; };
+
 // A class that holds one base twice, not virtually: six levels away through
 // its first base and two through its second.
 struct Held { int v = 0; };
@@ -819,6 +821,19 @@ static void test_parse() {
     CHECK(!mood.parse(" loud").has_value());
     Moody m;
     CHECK(mood.set_any(&m, loud) && m.mood == Mood::loud); // what parse gives, set_any takes
+
+    // A long double reads through strtold, so its own range applies.
+    registry::class_<Precise>().prop("v", &Precise::v);
+    const property& wide = registry::get<Precise>("v");
+    const std::any one_and_half = wide.parse("1.5");
+    CHECK(one_and_half.type() == typeid(long double) && std::any_cast<long double>(one_and_half) == 1.5L);
+    CHECK(std::any_cast<long double>(wide.parse("-inf")) == -std::numeric_limits<long double>::infinity());
+    CHECK(!wide.parse("0x10").has_value() && !wide.parse("1e99999").has_value() && !wide.parse("1e-99999").has_value());
+    const long double widest = std::numeric_limits<long double>::max();
+    const std::any back = wide.parse(props::aux::to_text(widest));
+    CHECK(back.has_value() && std::any_cast<long double>(back) == widest);
+    // Past the range of a double, but inside an 80-bit long double where there is one.
+    CHECK(wide.parse("1e400").has_value() == (std::numeric_limits<long double>::max_exponent10 > 400));
 
     // No text form, and no property.
     CHECK(!registry::get<S>("pt").parse("1 2").has_value());

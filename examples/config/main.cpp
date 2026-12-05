@@ -8,7 +8,9 @@
 #include <cmath>
 #include <iomanip>
 #include <iostream>
+#include <locale>
 #include <map>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -47,6 +49,14 @@ std::map<std::string, std::string> parse_attributes(const std::string& text) {
     return out;
 }
 
+// Reads a bound such as "0.5" with a '.' whatever C locale the program set,
+// as the library reads numbers.
+bool read_bound(const std::string& text, double& out) {
+    std::istringstream in(text);
+    in.imbue(std::locale::classic());
+    return static_cast<bool>(in >> out) && in.peek() == std::istringstream::traits_type::eof();
+}
+
 // Applies one "name=value" override. Returns an empty string on success and
 // the reason otherwise; a rejected override leaves the settings unchanged.
 std::string apply(Settings& settings, const std::string& arg) {
@@ -70,8 +80,9 @@ std::string apply(Settings& settings, const std::string& arg) {
         if (std::isnan(number)) return "not a number"; // "nan" reads as a value, and passes both tests below
         const auto min = attributes.find("min");
         const auto max = attributes.find("max");
-        if (min != attributes.end() && number < std::stod(min->second)) return "below the minimum " + min->second;
-        if (max != attributes.end() && number > std::stod(max->second)) return "above the maximum " + max->second;
+        double bound = 0;
+        if (min != attributes.end() && read_bound(min->second, bound) && number < bound) return "below the minimum " + min->second;
+        if (max != attributes.end() && read_bound(max->second, bound) && number > bound) return "above the maximum " + max->second;
     }
 
     p.set(&settings, value);

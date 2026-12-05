@@ -153,12 +153,14 @@ namespace aux {
 			// program may have changed; the text has a '.'.
 			const char* text = s.c_str();
 			std::string local;
-			const char* const point = std::localeconv()->decimal_point;
 			const std::size_t dot = s.find('.');
-			if (dot != std::string::npos && point && std::string_view(point) != ".") {
-				local = s;
-				local.replace(dot, 1, point);
-				text = local.c_str();
+			if (dot != std::string::npos) {
+				const char* const point = std::localeconv()->decimal_point;
+				if (point && std::string_view(point) != ".") {
+					local = s;
+					local.replace(dot, 1, point);
+					text = local.c_str();
+				}
 			}
 			char* end = nullptr;
 			errno = 0;
@@ -629,18 +631,22 @@ namespace aux {
 	// the one upcast takes: at each class, through the first base that leads
 	// to `to`. Returns false when there is none. Otherwise `length` is the
 	// number of conversions on that way, zero when `from` is `to` itself, and
-	// `path` holds the first `max` of them. A way longer than `max` is still
-	// the one reported: a shorter way through a later base is not taken, since
-	// in a class that holds `to` twice it ends in the other one.
-	inline bool upcast_path(const class_record_t* from, const std::type_info& to, upcast_fn* path, std::size_t max, std::size_t& length, std::size_t depth = 0) {
+	// `path` holds the first `max` of them. When the way is longer than
+	// `max`, `rest` gets the class those `max` conversions lead to, where the
+	// rest of the way starts. A way longer than `max` is still the one
+	// reported: a shorter way through a later base is not taken, since in a
+	// class that holds `to` twice it ends in the other one.
+	inline bool upcast_path(const class_record_t* from, const std::type_info& to, upcast_fn* path, std::size_t max, std::size_t& length,
+		const class_record_t** rest = nullptr, std::size_t depth = 0) {
 		if (!from) return false;
 		if (from->ti == to) {
 			length = depth;
 			return true;
 		}
 		for (const class_record_t::base_t& b : from->base_classes) {
-			if (upcast_path(b.record, to, path, max, length, depth + 1)) {
+			if (upcast_path(b.record, to, path, max, length, rest, depth + 1)) {
 				if (depth < max) path[depth] = b.upcast;
+				else if (depth == max && rest) *rest = from;
 				return true;
 			}
 		}
@@ -1045,8 +1051,8 @@ private:
 // A property whose owner class T and value type V were checked once, when it
 // was made. Each access is a single virtual call, after one pointer
 // conversion for each level between T and the base that registered the
-// property; a base more than four levels up is searched for on each access
-// instead. V must be exactly the property's value type: nothing is converted. Get one from
+// property; for a base more than four levels up, the levels past the fourth
+// are searched on each access. V must be exactly the property's value type: nothing is converted. Get one from
 // registry::get<T, V>(name) and keep it; it is cheap to copy. An empty one
 // tests false. It refers to the property, so it lives no longer than a
 // reference returned by registry::get<T>(name) would.
@@ -1064,10 +1070,10 @@ public:
 		std::size_t length = 0;
 		if (typeid(T) == p.owner_type) {
 			holder = h;
-		} else if (aux::upcast_path(aux::record_of<T>(), p.owner_type, steps, max_steps, length)) {
+		} else if (aux::upcast_path(aux::record_of<T>(), p.owner_type, steps, max_steps, length, &record)) {
 			holder = h;
-			if (length <= static_cast<std::size_t>(max_steps)) step_count = length;
-			else owner_type = &p.owner_type; // too far to record
+			step_count = length < static_cast<std::size_t>(max_steps) ? length : static_cast<std::size_t>(max_steps);
+			if (length > static_cast<std::size_t>(max_steps)) owner_type = &p.owner_type; // the rest is searched from `record`
 		}
 	}
 
@@ -1094,17 +1100,19 @@ private:
 		if (!step_count && !owner_type) return owner; // the property is T's own
 		const void* p = owner;
 		for (std::size_t i = 0; i < step_count; ++i) p = steps[i](p);
-		return owner_type ? aux::upcast(aux::record_of<T>(), *owner_type, p) : p;
+		return owner_type ? aux::upcast(record, *owner_type, p) : p;
 	}
 
 	enum { max_steps = 4 };
 
 	const prop_holder_v<V>* holder = nullptr;
 	// For a property of a base class of T: the conversions from T to that
-	// base, found once. A base more than max_steps levels away is searched
-	// for on every access instead, through owner_type.
+	// base, found once. For a base more than max_steps levels away, the
+	// first max_steps are kept, and the rest of the way is searched for on
+	// every access, from `record` to `owner_type`.
 	aux::upcast_fn steps[max_steps] = {};
 	std::size_t step_count = 0;
+	const class_record_t* record = nullptr;
 	const std::type_info* owner_type = nullptr;
 };
 
@@ -1128,14 +1136,10 @@ public:
 		const class_record_t* rec = cls.record();
 		if (!h || !rec) return;
 		std::size_t length = 0;
-		if (!aux::upcast_path(rec, p.owner_type, steps, max_steps, length)) return;
+		if (!aux::upcast_path(rec, p.owner_type, steps, max_steps, length, &record)) return;
 		holder = h;
-		if (length <= static_cast<std::size_t>(max_steps)) {
-			step_count = length;
-		} else { // too far to record
-			record = rec;
-			owner_type = &p.owner_type;
-		}
+		step_count = length < static_cast<std::size_t>(max_steps) ? length : static_cast<std::size_t>(max_steps);
+		if (length > static_cast<std::size_t>(max_steps)) owner_type = &p.owner_type; // the rest is searched from `record`
 	}
 
 	explicit operator bool() const { return holder != nullptr; }
@@ -1169,8 +1173,9 @@ private:
 
 	const prop_holder_v<V>* holder = nullptr;
 	// For a property of a base class: the conversions from the bound class
-	// to that base, found once. A base more than max_steps levels away is
-	// searched for on every access instead, from `record` to `owner_type`.
+	// to that base, found once. For a base more than max_steps levels away,
+	// the first max_steps are kept, and the rest of the way is searched for
+	// on every access, from `record` to `owner_type`.
 	aux::upcast_fn steps[max_steps] = {};
 	std::size_t step_count = 0;
 	const class_record_t* record = nullptr;
