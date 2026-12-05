@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <any>
+#include <clocale>
 #include <initializer_list>
 #include <iostream>
 #include <limits>
@@ -707,6 +708,32 @@ static void test_bound_property() {
     CHECK(own.get(nullptr) == 0 && !own.set(nullptr, 1));
 }
 
+// A program that sets a C locale with a decimal comma still reads and writes
+// numbers with a '.'. Skipped where no such locale is installed.
+static void test_parse_in_comma_locale() {
+    const char* const saved = std::setlocale(LC_NUMERIC, nullptr);
+    const std::string before = saved ? saved : "C";
+    const char* comma = nullptr;
+    for (const char* name : {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "fr_FR.utf8", "de_DE", "German_Germany.1252"}) {
+        if (std::setlocale(LC_NUMERIC, name) && std::string(std::localeconv()->decimal_point) == ",") { comma = name; break; }
+    }
+    if (!comma) {
+        std::setlocale(LC_NUMERIC, before.c_str());
+        std::cout << "test_parse_in_comma_locale: skipped, no locale with a decimal comma\n";
+        return;
+    }
+    const property& d = registry::get<S>("d");
+    const property& f = registry::get<S>("f");
+    const std::any half = d.parse("1.5");
+    CHECK(half.has_value() && std::any_cast<double>(half) == 1.5);
+    CHECK(!d.parse("1,5").has_value());
+    CHECK(std::any_cast<float>(f.parse("-2.25e1")) == -22.5f && std::any_cast<float>(f.parse("3")) == 3.0f);
+    CHECK(props::aux::to_text(1.5) == "1.5");
+    S s;
+    CHECK(d.set(&s, "0.25") && s.d == 0.25);
+    std::setlocale(LC_NUMERIC, before.c_str());
+}
+
 static void test_parse() {
     const std::any half = registry::get<S>("f").parse("0.5");
     CHECK(half.type() == typeid(float) && std::any_cast<float>(half) == 0.5f);
@@ -1071,6 +1098,7 @@ int main() {
     test_any();
     test_bound_property();
     test_parse();
+    test_parse_in_comma_locale();
 
     registry::Clear();
     CHECK(!registry::get<S>("i"));

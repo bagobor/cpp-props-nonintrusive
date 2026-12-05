@@ -5,6 +5,7 @@
 //     props-example-config width=1920 vsync=false volume=11
 #include <props/props.h>
 
+#include <cmath>
 #include <iomanip>
 #include <iostream>
 #include <map>
@@ -66,7 +67,7 @@ std::string apply(Settings& settings, const std::string& arg) {
     const std::map<std::string, std::string> attributes = parse_attributes(p.atributes);
     double number = 0;
     if (p.try_get(&trial, number)) {
-        if (number != number) return "not a number"; // "nan" reads as a value, and no range holds it
+        if (std::isnan(number)) return "not a number"; // "nan" reads as a value, and passes both tests below
         const auto min = attributes.find("min");
         const auto max = attributes.find("max");
         if (min != attributes.end() && number < std::stod(min->second)) return "below the minimum " + min->second;

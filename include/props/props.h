@@ -623,16 +623,6 @@ namespace aux {
 		return nullptr;
 	}
 
-	// True when `from` describes the class `to` or a class registered as derived from it.
-	inline bool is_or_derives_from(const class_record_t* from, const std::type_info& to) {
-		if (!from) return false;
-		if (from->ti == to) return true;
-		for (const class_record_t::base_t& b : from->base_classes) {
-			if (is_or_derives_from(b.record, to)) return true;
-		}
-		return false;
-	}
-
 	typedef const void* (*upcast_fn)(const void*);
 
 	// Finds the way from the class `from` describes to its base class `to`,
@@ -1053,8 +1043,10 @@ private:
 };
 
 // A property whose owner class T and value type V were checked once, when it
-// was made, so that each access is a single virtual call. V must be exactly
-// the property's value type: nothing is converted. Get one from
+// was made. Each access is a single virtual call, after one pointer
+// conversion for each level between T and the base that registered the
+// property; a base more than four levels up is searched for on each access
+// instead. V must be exactly the property's value type: nothing is converted. Get one from
 // registry::get<T, V>(name) and keep it; it is cheap to copy. An empty one
 // tests false. It refers to the property, so it lives no longer than a
 // reference returned by registry::get<T>(name) would.
@@ -1118,8 +1110,8 @@ private:
 
 // A property whose value type V was checked once, for objects of a class that
 // is known only at run time: what typed_property is when the class is a
-// class_info. Each access is a single virtual call, and V must be exactly the
-// property's value type. Get one from bind_property<V>(cls, p) and keep it;
+// class_info. Each access costs what it costs on a typed_property, and V
+// must be exactly the property's value type. Get one from bind_property<V>(cls, p) and keep it;
 // it is cheap to copy. An empty one tests false. It lives no longer than `p`,
 // and no longer than the registration of `cls`.
 template<class V>
