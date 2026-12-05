@@ -44,9 +44,9 @@ namespace aux {
 	struct is_istreamable<T, std::void_t<decltype(std::declval<std::istream&>() >> std::declval<T&>())>> : std::true_type {};
 
 	// Text form of a value. Numbers round-trip exactly through from_text,
-	// "inf", "-inf" and "nan" included;
-	// char types are a single character; bool is "1"/"0". A type with no
-	// text form gives an empty string.
+	// "inf" and "-inf" included; every NaN is written "nan" and reads back as
+	// a NaN, without its sign or payload. char types are a single character;
+	// bool is "1"/"0". A type with no text form gives an empty string.
 	template <class T>
 	std::string to_text(const T& v)
 	{
@@ -1052,10 +1052,11 @@ private:
 // was made. Each access is a single virtual call, after one pointer
 // conversion for each level between T and the base that registered the
 // property; for a base more than four levels up, the levels past the fourth
-// are searched on each access. V must be exactly the property's value type: nothing is converted. Get one from
-// registry::get<T, V>(name) and keep it; it is cheap to copy. An empty one
-// tests false. It refers to the property, so it lives no longer than a
-// reference returned by registry::get<T>(name) would.
+// are searched on each access. V must be exactly the property's value type:
+// nothing is converted. Get one from registry::get<T, V>(name) and keep it;
+// it is cheap to copy. An empty one tests false. It refers to the property,
+// so it lives no longer than a reference returned by registry::get<T>(name)
+// would.
 template<class T, class V>
 class typed_property {
 	static_assert(aux::is_plain_value<V>::value, "V must be a plain value type: no const, volatile or reference");
@@ -1119,9 +1120,10 @@ private:
 // A property whose value type V was checked once, for objects of a class that
 // is known only at run time: what typed_property is when the class is a
 // class_info. Each access costs what it costs on a typed_property, and V
-// must be exactly the property's value type. Get one from bind_property<V>(cls, p) and keep it;
-// it is cheap to copy. An empty one tests false. It lives no longer than `p`,
-// and no longer than the registration of `cls`.
+// must be exactly the property's value type. Get one from
+// bind_property<V>(cls, p) and keep it; it is cheap to copy. An empty one
+// tests false. It lives no longer than `p`, and no longer than the
+// registration of `cls`.
 template<class V>
 class bound_property {
 	static_assert(aux::is_plain_value<V>::value, "V must be a plain value type: no const, volatile or reference");

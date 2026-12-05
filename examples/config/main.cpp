@@ -81,8 +81,14 @@ std::string apply(Settings& settings, const std::string& arg) {
         const auto min = attributes.find("min");
         const auto max = attributes.find("max");
         double bound = 0;
-        if (min != attributes.end() && read_bound(min->second, bound) && number < bound) return "below the minimum " + min->second;
-        if (max != attributes.end() && read_bound(max->second, bound) && number > bound) return "above the maximum " + max->second;
+        if (min != attributes.end()) {
+            if (!read_bound(min->second, bound)) return "the setting's minimum \"" + min->second + "\" is not a number";
+            if (number < bound) return "below the minimum " + min->second;
+        }
+        if (max != attributes.end()) {
+            if (!read_bound(max->second, bound)) return "the setting's maximum \"" + max->second + "\" is not a number";
+            if (number > bound) return "above the maximum " + max->second;
+        }
     }
 
     p.set(&settings, value);

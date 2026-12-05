@@ -602,6 +602,15 @@ struct Far5 : Far4 {};
 struct Near : Held {};
 struct Both : Far5, Near {};
 
+// Four levels above a class whose first base does not lead to Held and
+// whose second holds it twice: the way branches after the steps an
+// accessor records.
+struct Fork : Tagged, Both {};
+struct Fork1 : Fork {};
+struct Fork2 : Fork1 {};
+struct Fork3 : Fork2 {};
+struct Fork4 : Fork3 {};
+
 static void test_bound_property() {
     using props::bind_property;
     using props::bound_property;
@@ -675,6 +684,24 @@ static void test_bound_property() {
     const typed_property<Both, int> held_typed = registry::get<Both, int>("v");
     CHECK(held_typed && held_typed.get(&both) == 5);
     CHECK(held_typed.set(&both, 6) && static_cast<Far5&>(both).v == 6 && static_cast<Near&>(both).v == 2);
+    // The way branches past the four recorded steps, and still ends where
+    // property::get ends.
+    registry::class_<Fork>().base<Tagged>().base<Both>();
+    registry::class_<Fork1>().base<Fork>();
+    registry::class_<Fork2>().base<Fork1>();
+    registry::class_<Fork3>().base<Fork2>();
+    registry::class_<Fork4>().base<Fork3>();
+    Fork4 fork;
+    static_cast<Far5&>(fork).v = 1;
+    static_cast<Near&>(fork).v = 2;
+    const class_info fork_type = registry::type_of<Fork4>();
+    CHECK(held.get<int>(fork_type.bind(static_cast<void*>(&fork))) == 1);
+    const bound_property<int> fork_bound = bind_property<int>(fork_type, fork_type.get("v"));
+    CHECK(fork_bound && fork_bound.get(&fork) == 1);
+    CHECK(fork_bound.set(&fork, 3) && static_cast<Far5&>(fork).v == 3 && static_cast<Near&>(fork).v == 2);
+    const typed_property<Fork4, int> fork_typed = registry::get<Fork4, int>("v");
+    CHECK(fork_typed && fork_typed.get(&fork) == 3);
+    CHECK(fork_typed.set(&fork, 4) && static_cast<Far5&>(fork).v == 4 && static_cast<Near&>(fork).v == 2 && fork.tag == 0);
     // From the near side there is one way, and it is recorded.
     Near near;
     CHECK(bind_property<int>(registry::type_of<Near>(), held).set(&near, 8) && near.v == 8);
