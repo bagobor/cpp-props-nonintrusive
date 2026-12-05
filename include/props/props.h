@@ -4,6 +4,8 @@
 
 #include <any>
 #include <cerrno>
+#include <clocale>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -41,7 +43,8 @@ namespace aux {
 	template <class T>
 	struct is_istreamable<T, std::void_t<decltype(std::declval<std::istream&>() >> std::declval<T&>())>> : std::true_type {};
 
-	// Text form of a value. Numbers round-trip exactly through from_text;
+	// Text form of a value. Numbers round-trip exactly through from_text,
+	// "inf", "-inf" and "nan" included;
 	// char types are a single character; bool is "1"/"0". A type with no
 	// text form gives an empty string.
 	template <class T>
@@ -54,6 +57,9 @@ namespace aux {
 		} else if constexpr (std::is_integral_v<T>) {
 			return std::to_string(+v);
 		} else if constexpr (std::is_floating_point_v<T>) {
+			// One spelling on every platform for what is not a finite number.
+			if (std::isnan(v)) return "nan";
+			if (std::isinf(v)) return v < 0 ? "-inf" : "inf";
 			std::ostringstream os;
 			os.imbue(std::locale::classic());
 			os.precision(std::numeric_limits<T>::max_digits10);
@@ -74,9 +80,36 @@ namespace aux {
 
 	inline std::string to_text(const char* v) { return v ? std::string(v) : std::string(); }
 
+	// True when the whole of `s` is a decimal number: an optional sign, digits
+	// with at most one '.' among them, and an optional exponent. This is less
+	// than strtod takes: no whitespace, no hexadecimal, no words.
+	inline bool is_decimal_number(const std::string& s) {
+		const std::size_t n = s.size();
+		std::size_t i = 0;
+		std::size_t digits = 0;
+		const auto digit = [&] { return i < n && s[i] >= '0' && s[i] <= '9'; };
+		if (i < n && (s[i] == '+' || s[i] == '-')) ++i;
+		for (; digit(); ++i) ++digits;
+		if (i < n && s[i] == '.') {
+			for (++i; digit(); ++i) ++digits;
+		}
+		if (!digits) return false;
+		if (i < n && (s[i] == 'e' || s[i] == 'E')) {
+			++i;
+			if (i < n && (s[i] == '+' || s[i] == '-')) ++i;
+			if (!digit()) return false;
+			while (digit()) ++i;
+		}
+		return i == n;
+	}
+
 	// Parses the whole of `s` into `out`. Returns false, leaving `out`
 	// untouched, when `s` is not exactly one value of type T: empty or
-	// malformed text, trailing characters, or a number T cannot hold.
+	// malformed text, whitespace before or after the value, or a number T
+	// cannot hold. A floating-point value is a decimal number, or one of
+	// "inf", "+inf", "-inf" and "nan"; a number too large for T, or so small
+	// that it reads as zero, is refused. A std::string takes any text as it
+	// is, and a char type takes any one character.
 	template <class T>
 	bool from_text(const std::string& s, T& out)
 	{
@@ -111,7 +144,37 @@ namespace aux {
 				out = static_cast<T>(v);
 			}
 			return true;
+		} else if constexpr (std::is_floating_point_v<T>) {
+			if (s == "nan") { out = std::numeric_limits<T>::quiet_NaN(); return true; }
+			if (s == "inf" || s == "+inf") { out = std::numeric_limits<T>::infinity(); return true; }
+			if (s == "-inf") { out = -std::numeric_limits<T>::infinity(); return true; }
+			if (!is_decimal_number(s)) return false;
+			// strtod expects the decimal point of the C locale, which a
+			// program may have changed; the text has a '.'.
+			const char* text = s.c_str();
+			std::string local;
+			const char* const point = std::localeconv()->decimal_point;
+			const std::size_t dot = s.find('.');
+			if (dot != std::string::npos && point && std::string_view(point) != ".") {
+				local = s;
+				local.replace(dot, 1, point);
+				text = local.c_str();
+			}
+			char* end = nullptr;
+			errno = 0;
+			T v;
+			if constexpr (std::is_same_v<T, float>) v = std::strtof(text, &end);
+			else if constexpr (std::is_same_v<T, double>) v = std::strtod(text, &end);
+			else v = std::strtold(text, &end);
+			if (*end != '\0') return false;
+			// Out of range at either end. A value below the smallest
+			// normal one that is still not zero is taken.
+			if (std::isinf(v) || (v == 0 && errno == ERANGE)) return false;
+			out = v;
+			return true;
 		} else if constexpr (std::is_default_constructible_v<T> && is_istreamable<T>::value) {
+			// operator>> would skip whitespace in front of the value.
+			if (!s.empty() && std::isspace(s[0], std::locale::classic())) return false;
 			std::istringstream is(s);
 			is.imbue(std::locale::classic());
 			T v{};
@@ -572,20 +635,33 @@ namespace aux {
 
 	typedef const void* (*upcast_fn)(const void*);
 
-	// Records the conversions that lead from the class `from` describes to its
-	// base class `to`, the same way upcast would go. Returns false when there
-	// is no way or it is longer than `max` steps; `count` is then unchanged.
-	inline bool upcast_path(const class_record_t* from, const std::type_info& to, upcast_fn* path, std::size_t max, std::size_t& count) {
+	// Finds the way from the class `from` describes to its base class `to`,
+	// the one upcast takes: at each class, through the first base that leads
+	// to `to`. Returns false when there is none. Otherwise `length` is the
+	// number of conversions on that way, zero when `from` is `to` itself, and
+	// `path` holds the first `max` of them. A way longer than `max` is still
+	// the one reported: a shorter way through a later base is not taken, since
+	// in a class that holds `to` twice it ends in the other one.
+	inline bool upcast_path(const class_record_t* from, const std::type_info& to, upcast_fn* path, std::size_t max, std::size_t& length, std::size_t depth = 0) {
 		if (!from) return false;
-		if (from->ti == to) return true;
-		if (count == max) return false;
+		if (from->ti == to) {
+			length = depth;
+			return true;
+		}
 		for (const class_record_t::base_t& b : from->base_classes) {
-			path[count++] = b.upcast;
-			if (upcast_path(b.record, to, path, max, count)) return true;
-			--count;
+			if (upcast_path(b.record, to, path, max, length, depth + 1)) {
+				if (depth < max) path[depth] = b.upcast;
+				return true;
+			}
 		}
 		return false;
 	}
+
+	// True for a type a property can have as its value type: no const, no
+	// volatile, no reference. typeid ignores all three, so a check of typeid
+	// alone would let them through.
+	template<class V>
+	struct is_plain_value : std::is_same<V, typename std::remove_cv<typename std::remove_reference<V>::type>::type> {};
 
 	// The records registry::for_each has visited so far. Holds the first 16
 	// without allocating; a larger hierarchy spills into the vector.
@@ -925,6 +1001,7 @@ public:
 	// The holder as one of value type V; null when the property is empty or V is not exactly value_type.
 	template<class V>
 	const prop_holder_v<V>* holder_as() const {
+		static_assert(aux::is_plain_value<V>::value, "V must be a plain value type: no const, volatile or reference");
 		return holder && typeid(V) == value_type ? static_cast<const prop_holder_v<V>*>(holder.get()) : nullptr;
 	}
 
@@ -983,6 +1060,7 @@ private:
 // reference returned by registry::get<T>(name) would.
 template<class T, class V>
 class typed_property {
+	static_assert(aux::is_plain_value<V>::value, "V must be a plain value type: no const, volatile or reference");
 public:
 	typed_property() = default;
 
@@ -991,13 +1069,13 @@ public:
 	explicit typed_property(const property& p) {
 		const prop_holder_v<V>* h = p.template holder_as<V>();
 		if (!h) return;
+		std::size_t length = 0;
 		if (typeid(T) == p.owner_type) {
 			holder = h;
-		} else if (aux::upcast_path(aux::record_of<T>(), p.owner_type, steps, max_steps, step_count)) {
+		} else if (aux::upcast_path(aux::record_of<T>(), p.owner_type, steps, max_steps, length)) {
 			holder = h;
-		} else if (aux::is_or_derives_from(aux::record_of<T>(), p.owner_type)) {
-			holder = h;
-			owner_type = &p.owner_type;
+			if (length <= static_cast<std::size_t>(max_steps)) step_count = length;
+			else owner_type = &p.owner_type; // too far to record
 		}
 	}
 
@@ -1046,6 +1124,7 @@ private:
 // and no longer than the registration of `cls`.
 template<class V>
 class bound_property {
+	static_assert(aux::is_plain_value<V>::value, "V must be a plain value type: no const, volatile or reference");
 public:
 	bound_property() = default;
 
@@ -1056,12 +1135,12 @@ public:
 		const prop_holder_v<V>* h = p.template holder_as<V>();
 		const class_record_t* rec = cls.record();
 		if (!h || !rec) return;
-		if (rec->ti == p.owner_type) {
-			holder = h;
-		} else if (aux::upcast_path(rec, p.owner_type, steps, max_steps, step_count)) {
-			holder = h;
-		} else if (aux::is_or_derives_from(rec, p.owner_type)) {
-			holder = h;
+		std::size_t length = 0;
+		if (!aux::upcast_path(rec, p.owner_type, steps, max_steps, length)) return;
+		holder = h;
+		if (length <= static_cast<std::size_t>(max_steps)) {
+			step_count = length;
+		} else { // too far to record
 			record = rec;
 			owner_type = &p.owner_type;
 		}

@@ -85,7 +85,7 @@ _Behaviour:_
 - `props::registry::get` returns an empty property when the class or the name is not registered. It tests false: `if (!p) return;`.
 - `set` returns `true` only when the value was written. It returns `false`, and changes nothing, for an empty or read-only property, a wrong owner type, or a value that does not convert without loss (`2.9` or `"abc"` into an `int`, `-1` into an `unsigned`).
 - `get<T, V>` returns a value-initialised `V` on failure. `try_get(owner, out)` reports the failure instead.
-- A value of a different type is converted through text. Numbers round-trip exactly, `bool` reads `1`/`0`/`true`/`false`, and `char` properties are one character of text, so `set(&a, 65)` on a `char` fails.
+- A value of a different type is converted through text. Numbers round-trip exactly, `bool` reads `1`/`0`/`true`/`false`, and `char` properties are one character of text, so `set(&a, 65)` on a `char` fails. A `float` or `double` property reads a decimal number, `inf`, `-inf` or `nan`. The text must hold the value and nothing else: `" 5"` and `"5 "` are refused, so trim a value cut out of a `name = value` line before you pass it.
 - Members and accessors inherited from a base class can be registered on the derived class.
 - Properties registered on a base class are found through a derived class that names it with `.base<Base>()`. A property of the same name on the derived class wins.
 - The owner type is the static type of the pointer you pass, not the dynamic type of the object.
@@ -157,18 +157,18 @@ Two more calls serve code that touches the same property of many objects, or rea
 const props::property& p = type.get("intensity");
 
 // The value type is checked once, here; the class comes from `type`.
-props::bound_property<float> intensity = props::bind_property<float>(type, p);
-if (intensity) {
-	float v = intensity.get(raw);		// raw: a void* to an object of that class
-	intensity.set(raw, v * 0.5f);
+props::bound_property<float> bound = props::bind_property<float>(type, p);
+if (bound) {
+	float v = bound.get(raw);		// raw: a void* to an object of that class
+	bound.set(raw, v * 0.5f);
 }
 
 std::any half = p.parse("0.5");		// holds a float; empty when the text does not read as one
 p.set_any(light, half);
 ```
 
-- `props::bind_property<V>(type, p)` returns a `props::bound_property<V>`: a `typed_property` for a class known only at run time. It tests false when `V` is not exactly the property's value type, or the class does not have the property. It remembers the way from the class to the base that registered the property, so `get` and `set` cost one virtual call.
-- `get` and `set` take an untyped pointer and trust it, as `bind` does. `get` returns a value-initialised `V` and `set` returns `false` for an empty accessor, a null pointer or a read-only property.
+- `props::bind_property<V>(type, p)` returns a `props::bound_property<V>`: a `typed_property` for a class known only at run time. It tests false when `V` is not exactly the property's value type, or the class does not have the property. For a property that a base class registered, it remembers the way from the class to that base when the base is at most four levels up; `get` and `set` then cost one virtual call and one pointer conversion per level. It searches for a base further up on each access.
+- `get` and `set` take an untyped pointer and trust it, as `bind` does. For an empty accessor or a null pointer, `get` returns a value-initialised `V` and `set` returns `false`. `set` also returns `false` for a read-only property; `get` reads one as it reads any other.
 - `p.parse(text)` reads text the way `set` reads it and returns the value in a `std::any` that holds the property's value type. It needs no object and works for a read-only property. The `std::any` is empty when the text is not one value of that type, or the type has no text form.
 
 _Use it in your project:_

@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <any>
+#include <initializer_list>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <type_traits>
 #include <string_view>
@@ -121,6 +123,14 @@ static void register_types() {
 
 static_assert(!std::is_copy_constructible<property>::value, "property owns its holder; copying must not compile");
 static_assert(!std::is_copy_assignable<property>::value, "property owns its holder; copying must not compile");
+
+// The value type of an accessor: typed_property, bound_property and
+// property::holder_as refuse anything this trait refuses.
+static_assert(props::aux::is_plain_value<int>::value && props::aux::is_plain_value<std::string>::value, "a plain value type");
+static_assert(props::aux::is_plain_value<const char*>::value, "a pointer to const is a plain value");
+static_assert(!props::aux::is_plain_value<const int>::value && !props::aux::is_plain_value<volatile int>::value, "no const, no volatile");
+static_assert(!props::aux::is_plain_value<int&>::value && !props::aux::is_plain_value<const std::string&>::value, "no reference");
+static_assert(!props::aux::is_plain_value<int&&>::value, "no reference");
 
 static void test_missing_property_is_falsy() {
     const property& missing = registry::get<S>("nope");
@@ -578,6 +588,17 @@ static std::istream& operator>>(std::istream& is, Mood& m) {
 }
 struct Moody { Mood mood = Mood::calm; };
 
+// A class that holds one base twice, not virtually: six levels away through
+// its first base and two through its second.
+struct Held { int v = 0; };
+struct Far1 : Held {};
+struct Far2 : Far1 {};
+struct Far3 : Far2 {};
+struct Far4 : Far3 {};
+struct Far5 : Far4 {};
+struct Near : Held {};
+struct Both : Far5, Near {};
+
 static void test_bound_property() {
     using props::bind_property;
     using props::bound_property;
@@ -628,6 +649,33 @@ static void test_bound_property() {
     const bound_property<int> trio_tag = bind_property<int>(trio_type, trio_type.get("tag"));
     CHECK(trio_tag && trio_tag.set(&trio, 31) && trio.tag == 31 && trio.legs == 4 && trio.own == 7);
 
+    // A base held twice. The first base leads to it, too far away to record;
+    // the second is near. Every access still goes through the first, as
+    // property::get does, and not to the other one.
+    registry::class_<Held>().prop("v", &Held::v);
+    registry::class_<Far1>().base<Held>();
+    registry::class_<Far2>().base<Far1>();
+    registry::class_<Far3>().base<Far2>();
+    registry::class_<Far4>().base<Far3>();
+    registry::class_<Far5>().base<Far4>();
+    registry::class_<Near>().base<Held>();
+    registry::class_<Both>().base<Far5>().base<Near>();
+    Both both;
+    static_cast<Far5&>(both).v = 1;
+    static_cast<Near&>(both).v = 2;
+    const class_info both_type = registry::type_of<Both>();
+    const property& held = both_type.get("v");
+    CHECK(held.get<int>(both_type.bind(static_cast<void*>(&both))) == 1);
+    const bound_property<int> held_bound = bind_property<int>(both_type, held);
+    CHECK(held_bound && held_bound.get(&both) == 1);
+    CHECK(held_bound.set(&both, 5) && static_cast<Far5&>(both).v == 5 && static_cast<Near&>(both).v == 2);
+    const typed_property<Both, int> held_typed = registry::get<Both, int>("v");
+    CHECK(held_typed && held_typed.get(&both) == 5);
+    CHECK(held_typed.set(&both, 6) && static_cast<Far5&>(both).v == 6 && static_cast<Near&>(both).v == 2);
+    // From the near side there is one way, and it is recorded.
+    Near near;
+    CHECK(bind_property<int>(registry::type_of<Near>(), held).set(&near, 8) && near.v == 8);
+
     // Getter and setter, getter only, const member, registered read-only.
     S s;
     const class_info s_type = registry::type_of<S>();
@@ -666,6 +714,59 @@ static void test_parse() {
     CHECK(!registry::get<S>("f").parse("").has_value());
     CHECK(!registry::get<S>("f").parse("0.5 and more").has_value());
 
+    // Whitespace around a value is refused, by parse and by set alike. A
+    // string keeps it, and one character of it is the value of a char.
+    CHECK(!registry::get<S>("f").parse(" 0.5").has_value());
+    CHECK(!registry::get<S>("f").parse("\t0.5").has_value());
+    CHECK(!registry::get<S>("f").parse("0.5 ").has_value());
+    CHECK(!registry::get<S>("i").parse(" 5").has_value());
+    CHECK(!registry::get<S>("i").parse("5 ").has_value());
+    const std::any spaced = registry::get<S>("s").parse(" kept ");
+    CHECK(spaced.type() == typeid(std::string) && std::any_cast<std::string>(spaced) == " kept ");
+    const std::any space = registry::get<S>("c").parse(" ");
+    CHECK(space.type() == typeid(char) && std::any_cast<char>(space) == ' ');
+    CHECK(!registry::get<S>("c").parse(" x").has_value());
+    S target;
+    CHECK(!registry::get<S>("f").set(&target, " 0.5") && target.f == 0);
+    CHECK(!registry::get<S>("d").set(&target, " 0.5") && target.d == 0);
+
+    // A floating-point value is a decimal number and nothing strtod would
+    // add to that.
+    const property& f = registry::get<S>("f");
+    const property& d = registry::get<S>("d");
+    for (const char* good : {"0", "-0", "+1", ".5", "5.", "1e3", "1E3", "-1.5e-3", "+.5e+1"}) CHECK(f.parse(good).has_value() && d.parse(good).has_value());
+    for (const char* bad : {"", "+", ".", "e3", "1e", "1e+", "1.2.3", "--1", "0x10", "1f", "1,5", "infinity", "INF", "NaN", "nan(1)", "-nan"})
+        CHECK(!f.parse(bad).has_value() && !d.parse(bad).has_value());
+    CHECK(std::any_cast<float>(f.parse("+.5e+1")) == 5.0f && std::any_cast<double>(d.parse("-1.5e-3")) == -1.5e-3);
+
+    // Too large, and too small to be anything but zero. The smallest values
+    // a type holds come back from their text.
+    CHECK(!f.parse("1e39").has_value() && d.parse("1e39").has_value() && !d.parse("1e999").has_value());
+    CHECK(!f.parse("1e-999").has_value() && !d.parse("1e-999").has_value());
+    for (float tiny : {std::numeric_limits<float>::denorm_min(), std::numeric_limits<float>::min(), -std::numeric_limits<float>::denorm_min(),
+                       std::numeric_limits<float>::max(), std::numeric_limits<float>::lowest()}) {
+        const std::any back = f.parse(props::aux::to_text(tiny));
+        CHECK(back.has_value() && std::any_cast<float>(back) == tiny);
+    }
+    for (double tiny : {std::numeric_limits<double>::denorm_min(), std::numeric_limits<double>::min(), std::numeric_limits<double>::max()}) {
+        const std::any back = d.parse(props::aux::to_text(tiny));
+        CHECK(back.has_value() && std::any_cast<double>(back) == tiny);
+    }
+
+    // What is not a finite number has one spelling, and reads back.
+    const float inf = std::numeric_limits<float>::infinity();
+    CHECK(props::aux::to_text(inf) == "inf" && props::aux::to_text(-inf) == "-inf");
+    CHECK(props::aux::to_text(std::numeric_limits<double>::quiet_NaN()) == "nan" && props::aux::to_text(-std::numeric_limits<double>::quiet_NaN()) == "nan");
+    CHECK(std::any_cast<float>(f.parse("inf")) == inf && std::any_cast<float>(f.parse("+inf")) == inf && std::any_cast<float>(f.parse("-inf")) == -inf);
+    const std::any not_a_number = d.parse("nan");
+    CHECK(not_a_number.type() == typeid(double) && std::any_cast<double>(not_a_number) != std::any_cast<double>(not_a_number));
+    CHECK(f.set(&target, std::numeric_limits<double>::infinity()) && target.f == inf); // a double into a float, through text
+    target.d = -std::numeric_limits<double>::infinity();
+    float narrow = 0;
+    CHECK(d.try_get(&target, narrow) && narrow == -inf);
+    int whole = 7;
+    CHECK(!d.try_get(&target, whole) && whole == 7); // an int holds no infinity
+
     const std::any number = registry::get<S>("i").parse("-42");
     CHECK(number.type() == typeid(int) && std::any_cast<int>(number) == -42);
     CHECK(!registry::get<S>("i").parse("4.5").has_value());
@@ -688,6 +789,7 @@ static void test_parse() {
     const std::any loud = mood.parse("loud");
     CHECK(loud.type() == typeid(Mood) && std::any_cast<Mood>(loud) == Mood::loud);
     CHECK(!mood.parse("angry").has_value());
+    CHECK(!mood.parse(" loud").has_value());
     Moody m;
     CHECK(mood.set_any(&m, loud) && m.mood == Mood::loud); // what parse gives, set_any takes
 
