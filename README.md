@@ -83,9 +83,9 @@ _Behaviour:_
 
 - Everything lives in namespace `props`.
 - `props::registry::get` returns an empty property when the class or the name is not registered. It tests false: `if (!p) return;`.
-- `set` returns `true` only when the value was written. It returns `false`, and changes nothing, for an empty or read-only property, a wrong owner type, or a value that does not convert without loss (`2.9` or `"abc"` into an `int`, `-1` into an `unsigned`).
+- `set` returns `true` only when the value was written. It returns `false`, and changes nothing, for an empty or read-only property, a wrong owner type, or a value that does not convert without loss (`2.9` or `"abc"` into an `int`, `-1` into an `unsigned`). A number set on a `float` or `double` property is the exception: it rounds to the nearest value of that type, so `0.1` into a `float` and `16777217` into a `float` both succeed. Only a number too large for the type, or too small to be other than zero, is refused.
 - `get<T, V>` returns a value-initialised `V` on failure. `try_get(owner, out)` reports the failure instead.
-- A value of a different type is converted through text. Numbers round-trip exactly, `bool` reads `1`/`0`/`true`/`false`, and `char` properties are one character of text, so `set(&a, 65)` on a `char` fails.
+- A value of a different type is converted through text. Numbers round-trip exactly, `bool` reads `1`/`0`/`true`/`false`, and `char` properties are one character of text, so `set(&a, 65)` on a `char` fails. A `float`, `double` or `long double` property reads a decimal number, `inf`, `+inf`, `-inf` or `nan`. A `nan` passes any `<` or `>` test, so a range check of your own must test for it with `std::isnan`. The text must hold the value and nothing else: `" 5"` and `"5 "` are refused, so trim a value cut out of a `name = value` line before you pass it. A `std::string` property keeps the text as it is, and a `char` property takes a single space as its value.
 - Members and accessors inherited from a base class can be registered on the derived class.
 - Properties registered on a base class are found through a derived class that names it with `.base<Base>()`. A property of the same name on the derived class wins.
 - The owner type is the static type of the pointer you pass, not the dynamic type of the object.
@@ -114,7 +114,7 @@ value.set(&a, v + 1);
 ```
 
 - `"value"_name` is a `props::hashed_name`. `registry::get` and `class_info::get` accept one in place of the name. `props::hashed_name(text)` makes one from text known only at run time, to hash a name once and look it up many times.
-- `registry::get<A, V>(name)` returns a `props::typed_property<A, V>`. It tests false when the name is not registered or `V` is not exactly the property's value type; nothing is converted.
+- `registry::get<A, V>(name)` returns a `props::typed_property<A, V>`. It tests false when the name is not registered or `V` is not exactly the property's value type; nothing is converted. A `V` with `const`, `volatile` or a reference does not compile, here and in `bind_property`.
 - `get` returns a value-initialised `V` and `set` returns `false` for an empty one, a null owner or a read-only property.
 - It works for a property of a base class, and remembers the way from `A` to that base.
 - It holds a few pointers, is cheap to copy, and is valid for as long as the `property` it was made from.
@@ -150,6 +150,26 @@ props::registry::for_each_class([](props::class_info c) { std::cout << c.name() 
 - `bind` trusts you: the pointer must point to an object of that class.
 - `get_any` returns the value in a `std::any` that holds the property's value type, or an empty one on failure.
 - `set_any` accepts that exact type, or an arithmetic or string type that converts without loss. Any other type is refused.
+
+Two more calls serve code that touches the same property of many objects, or reads values from text before any object exists:
+
+```c++
+const props::property& p = type.get("intensity");
+
+// The value type is checked once, here; the class comes from `type`.
+props::bound_property<float> bound = props::bind_property<float>(type, p);
+if (bound) {
+	float v = bound.get(raw);		// raw: a void* to an object of that class
+	bound.set(raw, v * 0.5f);
+}
+
+std::any half = p.parse("0.5");		// holds a float; empty when the text does not read as one
+p.set_any(light, half);
+```
+
+- `props::bind_property<V>(type, p)` returns a `props::bound_property<V>`: a `typed_property` for a class known only at run time. It tests false when `V` is not exactly the property's value type, or the class does not have the property. For a property that a base class registered, it remembers the way from the class to that base, and `get` and `set` cost one virtual call and one pointer conversion per level. For a base more than four levels up, it searches the levels past the fourth on each access.
+- `get` and `set` take an untyped pointer and trust it, as `bind` does. For an empty accessor or a null pointer, `get` returns a value-initialised `V` and `set` returns `false`. `set` also returns `false` for a read-only property; `get` reads one as it reads any other.
+- `p.parse(text)` reads text the way `set` reads it and returns the value in a `std::any` that holds the property's value type. It needs no object and works for a read-only property. The `std::any` is empty when the text is not one value of that type, or the type has no text form.
 
 _Use it in your project:_
 

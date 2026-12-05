@@ -4,6 +4,8 @@
 
 #include <any>
 #include <cerrno>
+#include <clocale>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -41,9 +43,10 @@ namespace aux {
 	template <class T>
 	struct is_istreamable<T, std::void_t<decltype(std::declval<std::istream&>() >> std::declval<T&>())>> : std::true_type {};
 
-	// Text form of a value. Numbers round-trip exactly through from_text;
-	// char types are a single character; bool is "1"/"0". A type with no
-	// text form gives an empty string.
+	// Text form of a value. Numbers round-trip exactly through from_text,
+	// "inf" and "-inf" included; every NaN is written "nan" and reads back as
+	// a NaN, without its sign or payload. char types are a single character;
+	// bool is "1"/"0". A type with no text form gives an empty string.
 	template <class T>
 	std::string to_text(const T& v)
 	{
@@ -54,6 +57,9 @@ namespace aux {
 		} else if constexpr (std::is_integral_v<T>) {
 			return std::to_string(+v);
 		} else if constexpr (std::is_floating_point_v<T>) {
+			// One spelling on every platform for what is not a finite number.
+			if (std::isnan(v)) return "nan";
+			if (std::isinf(v)) return v < 0 ? "-inf" : "inf";
 			std::ostringstream os;
 			os.imbue(std::locale::classic());
 			os.precision(std::numeric_limits<T>::max_digits10);
@@ -74,9 +80,36 @@ namespace aux {
 
 	inline std::string to_text(const char* v) { return v ? std::string(v) : std::string(); }
 
+	// True when the whole of `s` is a decimal number: an optional sign, digits
+	// with at most one '.' among them, and an optional exponent. This is less
+	// than strtod takes: no whitespace, no hexadecimal, no words.
+	inline bool is_decimal_number(const std::string& s) {
+		const std::size_t n = s.size();
+		std::size_t i = 0;
+		std::size_t digits = 0;
+		const auto digit = [&] { return i < n && s[i] >= '0' && s[i] <= '9'; };
+		if (i < n && (s[i] == '+' || s[i] == '-')) ++i;
+		for (; digit(); ++i) ++digits;
+		if (i < n && s[i] == '.') {
+			for (++i; digit(); ++i) ++digits;
+		}
+		if (!digits) return false;
+		if (i < n && (s[i] == 'e' || s[i] == 'E')) {
+			++i;
+			if (i < n && (s[i] == '+' || s[i] == '-')) ++i;
+			if (!digit()) return false;
+			while (digit()) ++i;
+		}
+		return i == n;
+	}
+
 	// Parses the whole of `s` into `out`. Returns false, leaving `out`
 	// untouched, when `s` is not exactly one value of type T: empty or
-	// malformed text, trailing characters, or a number T cannot hold.
+	// malformed text, whitespace before or after the value, or a number T
+	// cannot hold. A floating-point value is a decimal number, or one of
+	// "inf", "+inf", "-inf" and "nan"; a number too large for T, or so small
+	// that it reads as zero, is refused. A std::string takes any text as it
+	// is, and a char type takes any one character.
 	template <class T>
 	bool from_text(const std::string& s, T& out)
 	{
@@ -111,7 +144,39 @@ namespace aux {
 				out = static_cast<T>(v);
 			}
 			return true;
+		} else if constexpr (std::is_floating_point_v<T>) {
+			if (s == "nan") { out = std::numeric_limits<T>::quiet_NaN(); return true; }
+			if (s == "inf" || s == "+inf") { out = std::numeric_limits<T>::infinity(); return true; }
+			if (s == "-inf") { out = -std::numeric_limits<T>::infinity(); return true; }
+			if (!is_decimal_number(s)) return false;
+			// strtod expects the decimal point of the C locale, which a
+			// program may have changed; the text has a '.'.
+			const char* text = s.c_str();
+			std::string local;
+			const std::size_t dot = s.find('.');
+			if (dot != std::string::npos) {
+				const char* const point = std::localeconv()->decimal_point;
+				if (point && std::string_view(point) != ".") {
+					local = s;
+					local.replace(dot, 1, point);
+					text = local.c_str();
+				}
+			}
+			char* end = nullptr;
+			errno = 0;
+			T v;
+			if constexpr (std::is_same_v<T, float>) v = std::strtof(text, &end);
+			else if constexpr (std::is_same_v<T, double>) v = std::strtod(text, &end);
+			else v = std::strtold(text, &end);
+			if (*end != '\0') return false;
+			// Out of range at either end. A value below the smallest
+			// normal one that is still not zero is taken.
+			if (std::isinf(v) || (v == 0 && errno == ERANGE)) return false;
+			out = v;
+			return true;
 		} else if constexpr (std::is_default_constructible_v<T> && is_istreamable<T>::value) {
+			// operator>> would skip whitespace in front of the value.
+			if (!s.empty() && std::isspace(s[0], std::locale::classic())) return false;
 			std::istringstream is(s);
 			is.imbue(std::locale::classic());
 			T v{};
@@ -189,6 +254,9 @@ namespace aux {
 		virtual std::any to_any(const void* owner) const = 0;
 		// Writes the value when `v` holds exactly the property's value type.
 		virtual bool from_any(void* owner, const std::any& v) const = 0;
+		// The value `text` reads as, in a std::any holding the property's value
+		// type; empty when the text is not one value of that type.
+		virtual std::any parse(const std::string& text) const { (void)text; return std::any(); }
 		bool read_only;
 	};
 
@@ -224,6 +292,16 @@ namespace aux {
 		bool from_any(void* owner, const std::any& v) const override {
 			const ValueType* exact = std::any_cast<ValueType>(&v);
 			return exact && owner ? set_value(owner, *exact) : false;
+		}
+
+		std::any parse(const std::string& text) const override {
+			if constexpr (std::is_default_constructible_v<ValueType>) {
+				ValueType v{};
+				return aux::from_text(text, v) ? std::any(std::move(v)) : std::any();
+			} else {
+				(void)text;
+				return std::any();
+			}
 		}
 	};
 
@@ -547,32 +625,39 @@ namespace aux {
 		return nullptr;
 	}
 
-	// True when `from` describes the class `to` or a class registered as derived from it.
-	inline bool is_or_derives_from(const class_record_t* from, const std::type_info& to) {
-		if (!from) return false;
-		if (from->ti == to) return true;
-		for (const class_record_t::base_t& b : from->base_classes) {
-			if (is_or_derives_from(b.record, to)) return true;
-		}
-		return false;
-	}
-
 	typedef const void* (*upcast_fn)(const void*);
 
-	// Records the conversions that lead from the class `from` describes to its
-	// base class `to`, the same way upcast would go. Returns false when there
-	// is no way or it is longer than `max` steps; `count` is then unchanged.
-	inline bool upcast_path(const class_record_t* from, const std::type_info& to, upcast_fn* path, std::size_t max, std::size_t& count) {
+	// Finds the way from the class `from` describes to its base class `to`,
+	// the one upcast takes: at each class, through the first base that leads
+	// to `to`. Returns false when there is none. Otherwise `length` is the
+	// number of conversions on that way, zero when `from` is `to` itself, and
+	// `path` holds the first `max` of them. When the way is longer than
+	// `max`, `rest` gets the class those `max` conversions lead to, where the
+	// rest of the way starts. A way longer than `max` is still the one
+	// reported: a shorter way through a later base is not taken, since in a
+	// class that holds `to` twice it ends in the other one.
+	inline bool upcast_path(const class_record_t* from, const std::type_info& to, upcast_fn* path, std::size_t max, std::size_t& length,
+		const class_record_t** rest = nullptr, std::size_t depth = 0) {
 		if (!from) return false;
-		if (from->ti == to) return true;
-		if (count == max) return false;
+		if (from->ti == to) {
+			length = depth;
+			return true;
+		}
 		for (const class_record_t::base_t& b : from->base_classes) {
-			path[count++] = b.upcast;
-			if (upcast_path(b.record, to, path, max, count)) return true;
-			--count;
+			if (upcast_path(b.record, to, path, max, length, rest, depth + 1)) {
+				if (depth < max) path[depth] = b.upcast;
+				else if (depth == max && rest) *rest = from;
+				return true;
+			}
 		}
 		return false;
 	}
+
+	// True for a type a property can have as its value type: no const, no
+	// volatile, no reference. typeid ignores all three, so a check of typeid
+	// alone would let them through.
+	template<class V>
+	struct is_plain_value : std::is_same<V, typename std::remove_cv<typename std::remove_reference<V>::type>::type> {};
 
 	// The records registry::for_each has visited so far. Holds the first 16
 	// without allocating; a larger hierarchy spills into the vector.
@@ -888,6 +973,15 @@ public:
 		return aux::any_to_text(v, text) && holder->from_string(target, text);
 	}
 
+	// Reads `text` into a value of value_type, the way set does for text, and
+	// returns it in a std::any; set_any takes it. No object is needed, and a
+	// read-only property parses too. Empty when the property is empty, the
+	// text is not exactly one value of that type, or the type has no text
+	// form.
+	std::any parse(const std::string& text) const {
+		return holder ? holder->parse(text) : std::any();
+	}
+
 	const std::type_info& owner_type;
 	const std::type_info& value_type;
 
@@ -903,6 +997,7 @@ public:
 	// The holder as one of value type V; null when the property is empty or V is not exactly value_type.
 	template<class V>
 	const prop_holder_v<V>* holder_as() const {
+		static_assert(aux::is_plain_value<V>::value, "V must be a plain value type: no const, volatile or reference");
 		return holder && typeid(V) == value_type ? static_cast<const prop_holder_v<V>*>(holder.get()) : nullptr;
 	}
 
@@ -954,13 +1049,17 @@ private:
 };
 
 // A property whose owner class T and value type V were checked once, when it
-// was made, so that each access is a single virtual call. V must be exactly
-// the property's value type: nothing is converted. Get one from
-// registry::get<T, V>(name) and keep it; it is cheap to copy. An empty one
-// tests false. It refers to the property, so it lives no longer than a
-// reference returned by registry::get<T>(name) would.
+// was made. Each access is a single virtual call, after one pointer
+// conversion for each level between T and the base that registered the
+// property; for a base more than four levels up, the levels past the fourth
+// are searched on each access. V must be exactly the property's value type:
+// nothing is converted. Get one from registry::get<T, V>(name) and keep it;
+// it is cheap to copy. An empty one tests false. It refers to the property,
+// so it lives no longer than a reference returned by registry::get<T>(name)
+// would.
 template<class T, class V>
 class typed_property {
+	static_assert(aux::is_plain_value<V>::value, "V must be a plain value type: no const, volatile or reference");
 public:
 	typed_property() = default;
 
@@ -969,13 +1068,13 @@ public:
 	explicit typed_property(const property& p) {
 		const prop_holder_v<V>* h = p.template holder_as<V>();
 		if (!h) return;
+		std::size_t length = 0;
 		if (typeid(T) == p.owner_type) {
 			holder = h;
-		} else if (aux::upcast_path(aux::record_of<T>(), p.owner_type, steps, max_steps, step_count)) {
+		} else if (aux::upcast_path(aux::record_of<T>(), p.owner_type, steps, max_steps, length, &record)) {
 			holder = h;
-		} else if (aux::is_or_derives_from(aux::record_of<T>(), p.owner_type)) {
-			holder = h;
-			owner_type = &p.owner_type;
+			step_count = length < static_cast<std::size_t>(max_steps) ? length : static_cast<std::size_t>(max_steps);
+			if (length > static_cast<std::size_t>(max_steps)) owner_type = &p.owner_type; // the rest is searched from `record`
 		}
 	}
 
@@ -1002,19 +1101,94 @@ private:
 		if (!step_count && !owner_type) return owner; // the property is T's own
 		const void* p = owner;
 		for (std::size_t i = 0; i < step_count; ++i) p = steps[i](p);
-		return owner_type ? aux::upcast(aux::record_of<T>(), *owner_type, p) : p;
+		return owner_type ? aux::upcast(record, *owner_type, p) : p;
 	}
 
 	enum { max_steps = 4 };
 
 	const prop_holder_v<V>* holder = nullptr;
 	// For a property of a base class of T: the conversions from T to that
-	// base, found once. A base more than max_steps levels away is searched
-	// for on every access instead, through owner_type.
+	// base, found once. For a base more than max_steps levels away, the
+	// first max_steps are kept, and the rest of the way is searched for on
+	// every access, from `record` to `owner_type`.
 	aux::upcast_fn steps[max_steps] = {};
 	std::size_t step_count = 0;
+	const class_record_t* record = nullptr;
 	const std::type_info* owner_type = nullptr;
 };
+
+// A property whose value type V was checked once, for objects of a class that
+// is known only at run time: what typed_property is when the class is a
+// class_info. Each access costs what it costs on a typed_property, and V
+// must be exactly the property's value type. Get one from
+// bind_property<V>(cls, p) and keep it; it is cheap to copy. An empty one
+// tests false. It lives no longer than `p`, and no longer than the
+// registration of `cls`.
+template<class V>
+class bound_property {
+	static_assert(aux::is_plain_value<V>::value, "V must be a plain value type: no const, volatile or reference");
+public:
+	bound_property() = default;
+
+	// Empty when `cls` or `p` is empty, V is not the value type of `p`, or
+	// `cls` is neither the class `p` was registered for nor registered as
+	// derived from it.
+	bound_property(const class_info& cls, const property& p) {
+		const prop_holder_v<V>* h = p.template holder_as<V>();
+		const class_record_t* rec = cls.record();
+		if (!h || !rec) return;
+		std::size_t length = 0;
+		if (!aux::upcast_path(rec, p.owner_type, steps, max_steps, length, &record)) return;
+		holder = h;
+		step_count = length < static_cast<std::size_t>(max_steps) ? length : static_cast<std::size_t>(max_steps);
+		if (length > static_cast<std::size_t>(max_steps)) owner_type = &p.owner_type; // the rest is searched from `record`
+	}
+
+	explicit operator bool() const { return holder != nullptr; }
+
+	// True when set always fails.
+	bool is_read_only() const { return !holder || holder->read_only; }
+
+	// `object` must point to an object of the class given to bind_property:
+	// nothing here can check it. Returns a value-initialised V when this is
+	// empty or `object` is null.
+	V get(const void* object) const {
+		const void* source = adjust(object);
+		return source ? holder->get_value(source) : V();
+	}
+
+	// Returns true only when the value was written.
+	bool set(void* object, const V& value) const {
+		void* target = const_cast<void*>(adjust(object));
+		return target ? holder->set_value(target, value) : false;
+	}
+
+private:
+	const void* adjust(const void* object) const {
+		if (!holder || !object) return nullptr;
+		const void* p = object;
+		for (std::size_t i = 0; i < step_count; ++i) p = steps[i](p);
+		return owner_type ? aux::upcast(record, *owner_type, p) : p;
+	}
+
+	enum { max_steps = 4 };
+
+	const prop_holder_v<V>* holder = nullptr;
+	// For a property of a base class: the conversions from the bound class
+	// to that base, found once. For a base more than max_steps levels away,
+	// the first max_steps are kept, and the rest of the way is searched for
+	// on every access, from `record` to `owner_type`.
+	aux::upcast_fn steps[max_steps] = {};
+	std::size_t step_count = 0;
+	const class_record_t* record = nullptr;
+	const std::type_info* owner_type = nullptr;
+};
+
+// The accessor for property `p` on objects of class `cls`. See bound_property.
+template<class V>
+bound_property<V> bind_property(const class_info& cls, const property& p) {
+	return bound_property<V>(cls, p);
+}
 
 inline const property& class_record_t::empty_property() {
 	static const property empty_one(typeid(void_type), typeid(void), nullptr, nullptr);

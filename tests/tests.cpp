@@ -4,7 +4,10 @@
 
 #include <algorithm>
 #include <any>
+#include <clocale>
+#include <initializer_list>
 #include <iostream>
+#include <limits>
 #include <string>
 #include <type_traits>
 #include <string_view>
@@ -121,6 +124,14 @@ static void register_types() {
 
 static_assert(!std::is_copy_constructible<property>::value, "property owns its holder; copying must not compile");
 static_assert(!std::is_copy_assignable<property>::value, "property owns its holder; copying must not compile");
+
+// The value type of an accessor: typed_property, bound_property and
+// property::holder_as refuse anything this trait refuses.
+static_assert(props::aux::is_plain_value<int>::value && props::aux::is_plain_value<std::string>::value, "a plain value type");
+static_assert(props::aux::is_plain_value<const char*>::value, "a pointer to const is a plain value");
+static_assert(!props::aux::is_plain_value<const int>::value && !props::aux::is_plain_value<volatile int>::value, "no const, no volatile");
+static_assert(!props::aux::is_plain_value<int&>::value && !props::aux::is_plain_value<const std::string&>::value, "no reference");
+static_assert(!props::aux::is_plain_value<int&&>::value, "no reference");
 
 static void test_missing_property_is_falsy() {
     const property& missing = registry::get<S>("nope");
@@ -564,6 +575,298 @@ static void test_typed_property() {
     CHECK(trio_tag.get(no_trio) == 0 && !trio_tag.set(no_trio, 1) && trio_far.get(no_trio) == 0);
 }
 
+// An enum with a text form of its own.
+enum class Mood { calm, loud };
+static std::ostream& operator<<(std::ostream& os, Mood m) { return os << (m == Mood::loud ? "loud" : "calm"); }
+static std::istream& operator>>(std::istream& is, Mood& m) {
+    std::string word;
+    if (is >> word) {
+        if (word == "calm") m = Mood::calm;
+        else if (word == "loud") m = Mood::loud;
+        else is.setstate(std::ios::failbit);
+    }
+    return is;
+}
+struct Moody { Mood mood = Mood::calm; };
+
+struct Precise { long double v = 0; };
+
+// A class that holds one base twice, not virtually: six levels away through
+// its first base and two through its second.
+struct Held { int v = 0; };
+struct Far1 : Held {};
+struct Far2 : Far1 {};
+struct Far3 : Far2 {};
+struct Far4 : Far3 {};
+struct Far5 : Far4 {};
+struct Near : Held {};
+struct Both : Far5, Near {};
+
+// Four levels above a class whose first base does not lead to Held and
+// whose second holds it twice: the way branches after the steps an
+// accessor records.
+struct Fork : Tagged, Both {};
+struct Fork1 : Fork {};
+struct Fork2 : Fork1 {};
+struct Fork3 : Fork2 {};
+struct Fork4 : Fork3 {};
+
+static void test_bound_property() {
+    using props::bind_property;
+    using props::bound_property;
+
+    // Registered on a base, reached from a class three bases down.
+    Chain<3> c;
+    const class_info type = registry::type_of<Chain<3>>();
+    const property& level0 = type.get("level0");
+    const bound_property<int> own = bind_property<int>(type, level0);
+    CHECK(own && !own.is_read_only());
+    static_cast<Chain<0>&>(c).own = 12;
+    CHECK(own.get(&c) == 12);
+    CHECK(own.get(&c) == level0.get<int>(type.bind(static_cast<void*>(&c))));
+    CHECK(own.set(&c, 34) && static_cast<Chain<0>&>(c).own == 34);
+    CHECK(level0.get<int>(type.bind(static_cast<void*>(&c))) == 34);
+    CHECK(static_cast<Chain<1>&>(c).own == 1 && static_cast<Chain<2>&>(c).own == 2 && c.own == 3); // nothing else was written
+    const Chain<3>& cc = c;
+    CHECK(own.get(&cc) == 34); // reading needs no pointer to non-const
+
+    // The class's own property.
+    const bound_property<int> level3 = bind_property<int>(type, type.get("level3"));
+    CHECK(level3 && level3.get(&c) == 3 && level3.set(&c, 30) && c.own == 30);
+
+    // A second base does not start where the object does.
+    Dog d;
+    const class_info dog = registry::type_of<Dog>();
+    const bound_property<int> tag = bind_property<int>(dog, dog.get("tag"));
+    CHECK(tag && tag.set(&d, 9) && d.tag == 9 && tag.get(&d) == 9);
+    Puppy pup;
+    const class_info puppy = registry::type_of<Puppy>();
+    const bound_property<int> pup_tag = bind_property<int>(puppy, puppy.get("tag"));
+    CHECK(pup_tag && pup_tag.set(&pup, 6) && pup.tag == 6 && pup_tag.get(&pup) == 6);
+    CHECK(pup.legs == 4 && pup.tricks == 0 && pup.age_weeks == 8);
+    const bound_property<std::string> pup_name = bind_property<std::string>(puppy, puppy.get("name"));
+    CHECK(pup_name && pup_name.get(&pup) == "dog" && pup_name.set(&pup, "rex") && static_cast<Dog&>(pup).name == "rex");
+    // A property of a base, bound through the derived class it was not looked up in.
+    CHECK(bind_property<int>(dog, registry::get<Animal>("legs")).get(&d) == 4);
+
+    // A base further away than the accessor records is still reached.
+    Chain<19> deep;
+    const class_info deep_type = registry::type_of<Chain<19>>();
+    const bound_property<int> far = bind_property<int>(deep_type, deep_type.get("level0"));
+    CHECK(far && far.set(&deep, 77) && far.get(&deep) == 77 && static_cast<Chain<0>&>(deep).own == 77);
+    Trio trio; // three bases; registered by test_typed_property
+    const class_info trio_type = registry::type_of<Trio>();
+    const bound_property<int> trio_far = bind_property<int>(trio_type, trio_type.get("level0"));
+    CHECK(trio_far && trio_far.set(&trio, 41) && static_cast<Chain<0>&>(trio).own == 41 && trio_far.get(&trio) == 41);
+    const bound_property<int> trio_tag = bind_property<int>(trio_type, trio_type.get("tag"));
+    CHECK(trio_tag && trio_tag.set(&trio, 31) && trio.tag == 31 && trio.legs == 4 && trio.own == 7);
+
+    // A base held twice. The first base leads to it, too far away to record;
+    // the second is near. Every access still goes through the first, as
+    // property::get does, and not to the other one.
+    registry::class_<Held>().prop("v", &Held::v);
+    registry::class_<Far1>().base<Held>();
+    registry::class_<Far2>().base<Far1>();
+    registry::class_<Far3>().base<Far2>();
+    registry::class_<Far4>().base<Far3>();
+    registry::class_<Far5>().base<Far4>();
+    registry::class_<Near>().base<Held>();
+    registry::class_<Both>().base<Far5>().base<Near>();
+    Both both;
+    static_cast<Far5&>(both).v = 1;
+    static_cast<Near&>(both).v = 2;
+    const class_info both_type = registry::type_of<Both>();
+    const property& held = both_type.get("v");
+    CHECK(held.get<int>(both_type.bind(static_cast<void*>(&both))) == 1);
+    const bound_property<int> held_bound = bind_property<int>(both_type, held);
+    CHECK(held_bound && held_bound.get(&both) == 1);
+    CHECK(held_bound.set(&both, 5) && static_cast<Far5&>(both).v == 5 && static_cast<Near&>(both).v == 2);
+    const typed_property<Both, int> held_typed = registry::get<Both, int>("v");
+    CHECK(held_typed && held_typed.get(&both) == 5);
+    CHECK(held_typed.set(&both, 6) && static_cast<Far5&>(both).v == 6 && static_cast<Near&>(both).v == 2);
+    // The way branches past the four recorded steps, and still ends where
+    // property::get ends.
+    registry::class_<Fork>().base<Tagged>().base<Both>();
+    registry::class_<Fork1>().base<Fork>();
+    registry::class_<Fork2>().base<Fork1>();
+    registry::class_<Fork3>().base<Fork2>();
+    registry::class_<Fork4>().base<Fork3>();
+    Fork4 fork;
+    static_cast<Far5&>(fork).v = 1;
+    static_cast<Near&>(fork).v = 2;
+    const class_info fork_type = registry::type_of<Fork4>();
+    CHECK(held.get<int>(fork_type.bind(static_cast<void*>(&fork))) == 1);
+    const bound_property<int> fork_bound = bind_property<int>(fork_type, fork_type.get("v"));
+    CHECK(fork_bound && fork_bound.get(&fork) == 1);
+    CHECK(fork_bound.set(&fork, 3) && static_cast<Far5&>(fork).v == 3 && static_cast<Near&>(fork).v == 2);
+    const typed_property<Fork4, int> fork_typed = registry::get<Fork4, int>("v");
+    CHECK(fork_typed && fork_typed.get(&fork) == 3);
+    CHECK(fork_typed.set(&fork, 4) && static_cast<Far5&>(fork).v == 4 && static_cast<Near&>(fork).v == 2 && fork.tag == 0);
+    // From the near side there is one way, and it is recorded.
+    Near near;
+    CHECK(bind_property<int>(registry::type_of<Near>(), held).set(&near, 8) && near.v == 8);
+
+    // Getter and setter, getter only, const member, registered read-only.
+    S s;
+    const class_info s_type = registry::type_of<S>();
+    const bound_property<std::string> name = bind_property<std::string>(s_type, s_type.get("name"));
+    CHECK(name && name.set(&s, "carol") && s.name_ == "carol" && name.get(&s) == "carol");
+    const bound_property<int> twice = bind_property<int>(s_type, s_type.get("twice"));
+    CHECK(twice && twice.is_read_only() && twice.get(&s) == 2 && !twice.set(&s, 1));
+    const bound_property<float> k = bind_property<float>(s_type, s_type.get("k"));
+    CHECK(k && k.is_read_only() && k.get(&s) == 10.0f && !k.set(&s, 1.0f));
+    const bound_property<int> ro = bind_property<int>(s_type, s_type.get("ro"));
+    CHECK(ro && ro.is_read_only() && !ro.set(&s, 1) && s.ro == 3);
+
+    // The value type must match exactly: nothing is converted.
+    CHECK(!bind_property<long>(type, level0));
+    CHECK(!bind_property<double>(type, level0));
+    CHECK(!bind_property<std::string>(type, level0));
+    // The class must have the property.
+    CHECK(!bind_property<int>(registry::type_of<Animal>(), registry::get<Dog>("tricks"))); // an Animal is not a Dog
+    CHECK(!bind_property<int>(s_type, level0));
+    CHECK(!bind_property<int>(type, type.get("nope")));
+    CHECK(!bind_property<int>(class_info(), level0));
+    CHECK(!bind_property<int>(registry::type_of<Unregistered>(), level0));
+
+    // An invalid one, and a null object, fail quietly.
+    const bound_property<int> none;
+    CHECK(!none && none.is_read_only() && none.get(&c) == 0 && !none.set(&c, 1));
+    const bound_property<long> wrong = bind_property<long>(type, level0);
+    CHECK(wrong.get(&c) == 0 && !wrong.set(&c, 1) && static_cast<Chain<0>&>(c).own == 34);
+    CHECK(own.get(nullptr) == 0 && !own.set(nullptr, 1));
+}
+
+// A program that sets a C locale with a decimal comma still reads and writes
+// numbers with a '.'. Skipped where no such locale is installed.
+static void test_parse_in_comma_locale() {
+    const char* const saved = std::setlocale(LC_NUMERIC, nullptr);
+    const std::string before = saved ? saved : "C";
+    const char* comma = nullptr;
+    for (const char* name : {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "fr_FR.utf8", "de_DE", "German_Germany.1252"}) {
+        if (std::setlocale(LC_NUMERIC, name) && std::string(std::localeconv()->decimal_point) == ",") { comma = name; break; }
+    }
+    if (!comma) {
+        std::setlocale(LC_NUMERIC, before.c_str());
+        std::cout << "test_parse_in_comma_locale: skipped, no locale with a decimal comma\n";
+        return;
+    }
+    const property& d = registry::get<S>("d");
+    const property& f = registry::get<S>("f");
+    const std::any half = d.parse("1.5");
+    CHECK(half.has_value() && std::any_cast<double>(half) == 1.5);
+    CHECK(!d.parse("1,5").has_value());
+    CHECK(std::any_cast<float>(f.parse("-2.25e1")) == -22.5f && std::any_cast<float>(f.parse("3")) == 3.0f);
+    CHECK(props::aux::to_text(1.5) == "1.5");
+    S s;
+    CHECK(d.set(&s, "0.25") && s.d == 0.25);
+    std::setlocale(LC_NUMERIC, before.c_str());
+}
+
+static void test_parse() {
+    const std::any half = registry::get<S>("f").parse("0.5");
+    CHECK(half.type() == typeid(float) && std::any_cast<float>(half) == 0.5f);
+    CHECK(!registry::get<S>("f").parse("nope").has_value());
+    CHECK(!registry::get<S>("f").parse("").has_value());
+    CHECK(!registry::get<S>("f").parse("0.5 and more").has_value());
+
+    // Whitespace around a value is refused, by parse and by set alike. A
+    // string keeps it, and one character of it is the value of a char.
+    CHECK(!registry::get<S>("f").parse(" 0.5").has_value());
+    CHECK(!registry::get<S>("f").parse("\t0.5").has_value());
+    CHECK(!registry::get<S>("f").parse("0.5 ").has_value());
+    CHECK(!registry::get<S>("i").parse(" 5").has_value());
+    CHECK(!registry::get<S>("i").parse("5 ").has_value());
+    const std::any spaced = registry::get<S>("s").parse(" kept ");
+    CHECK(spaced.type() == typeid(std::string) && std::any_cast<std::string>(spaced) == " kept ");
+    const std::any space = registry::get<S>("c").parse(" ");
+    CHECK(space.type() == typeid(char) && std::any_cast<char>(space) == ' ');
+    CHECK(!registry::get<S>("c").parse(" x").has_value());
+    S target;
+    CHECK(!registry::get<S>("f").set(&target, " 0.5") && target.f == 0);
+    CHECK(!registry::get<S>("d").set(&target, " 0.5") && target.d == 0);
+
+    // A floating-point value is a decimal number and nothing strtod would
+    // add to that.
+    const property& f = registry::get<S>("f");
+    const property& d = registry::get<S>("d");
+    for (const char* good : {"0", "-0", "+1", ".5", "5.", "1e3", "1E3", "-1.5e-3", "+.5e+1"}) CHECK(f.parse(good).has_value() && d.parse(good).has_value());
+    for (const char* bad : {"", "+", ".", "e3", "1e", "1e+", "1.2.3", "--1", "0x10", "1f", "1,5", "infinity", "INF", "NaN", "nan(1)", "-nan"})
+        CHECK(!f.parse(bad).has_value() && !d.parse(bad).has_value());
+    CHECK(std::any_cast<float>(f.parse("+.5e+1")) == 5.0f && std::any_cast<double>(d.parse("-1.5e-3")) == -1.5e-3);
+
+    // Too large, and too small to be anything but zero. The smallest values
+    // a type holds come back from their text.
+    CHECK(!f.parse("1e39").has_value() && d.parse("1e39").has_value() && !d.parse("1e999").has_value());
+    CHECK(!f.parse("1e-999").has_value() && !d.parse("1e-999").has_value());
+    for (float tiny : {std::numeric_limits<float>::denorm_min(), std::numeric_limits<float>::min(), -std::numeric_limits<float>::denorm_min(),
+                       std::numeric_limits<float>::max(), std::numeric_limits<float>::lowest()}) {
+        const std::any back = f.parse(props::aux::to_text(tiny));
+        CHECK(back.has_value() && std::any_cast<float>(back) == tiny);
+    }
+    for (double tiny : {std::numeric_limits<double>::denorm_min(), std::numeric_limits<double>::min(), std::numeric_limits<double>::max()}) {
+        const std::any back = d.parse(props::aux::to_text(tiny));
+        CHECK(back.has_value() && std::any_cast<double>(back) == tiny);
+    }
+
+    // What is not a finite number has one spelling, and reads back.
+    const float inf = std::numeric_limits<float>::infinity();
+    CHECK(props::aux::to_text(inf) == "inf" && props::aux::to_text(-inf) == "-inf");
+    CHECK(props::aux::to_text(std::numeric_limits<double>::quiet_NaN()) == "nan" && props::aux::to_text(-std::numeric_limits<double>::quiet_NaN()) == "nan");
+    CHECK(std::any_cast<float>(f.parse("inf")) == inf && std::any_cast<float>(f.parse("+inf")) == inf && std::any_cast<float>(f.parse("-inf")) == -inf);
+    const std::any not_a_number = d.parse("nan");
+    CHECK(not_a_number.type() == typeid(double) && std::any_cast<double>(not_a_number) != std::any_cast<double>(not_a_number));
+    CHECK(f.set(&target, std::numeric_limits<double>::infinity()) && target.f == inf); // a double into a float, through text
+    target.d = -std::numeric_limits<double>::infinity();
+    float narrow = 0;
+    CHECK(d.try_get(&target, narrow) && narrow == -inf);
+    int whole = 7;
+    CHECK(!d.try_get(&target, whole) && whole == 7); // an int holds no infinity
+
+    const std::any number = registry::get<S>("i").parse("-42");
+    CHECK(number.type() == typeid(int) && std::any_cast<int>(number) == -42);
+    CHECK(!registry::get<S>("i").parse("4.5").has_value());
+    CHECK(!registry::get<S>("sh").parse("70000").has_value()); // a short cannot hold it
+    const std::any text = registry::get<S>("s").parse("two words");
+    CHECK(text.type() == typeid(std::string) && std::any_cast<std::string>(text) == "two words");
+    const std::any flag = registry::get<S>("flag").parse("true");
+    CHECK(flag.type() == typeid(bool) && std::any_cast<bool>(flag));
+
+    // The value's type is the property's, whatever the registration: an
+    // accessor pair, and a property that cannot be written.
+    const std::any name = registry::get<S>("name").parse("dave");
+    CHECK(name.type() == typeid(std::string) && std::any_cast<std::string>(name) == "dave");
+    const std::any k = registry::get<S>("k").parse("2.5");
+    CHECK(k.type() == typeid(float) && std::any_cast<float>(k) == 2.5f);
+
+    // An enum with stream operators.
+    registry::class_<Moody>().prop("mood", &Moody::mood);
+    const property& mood = registry::get<Moody>("mood");
+    const std::any loud = mood.parse("loud");
+    CHECK(loud.type() == typeid(Mood) && std::any_cast<Mood>(loud) == Mood::loud);
+    CHECK(!mood.parse("angry").has_value());
+    CHECK(!mood.parse(" loud").has_value());
+    Moody m;
+    CHECK(mood.set_any(&m, loud) && m.mood == Mood::loud); // what parse gives, set_any takes
+
+    // A long double reads through strtold, so its own range applies.
+    registry::class_<Precise>().prop("v", &Precise::v);
+    const property& wide = registry::get<Precise>("v");
+    const std::any one_and_half = wide.parse("1.5");
+    CHECK(one_and_half.type() == typeid(long double) && std::any_cast<long double>(one_and_half) == 1.5L);
+    CHECK(std::any_cast<long double>(wide.parse("-inf")) == -std::numeric_limits<long double>::infinity());
+    CHECK(!wide.parse("0x10").has_value() && !wide.parse("1e99999").has_value() && !wide.parse("1e-99999").has_value());
+    const long double widest = std::numeric_limits<long double>::max();
+    const std::any back = wide.parse(props::aux::to_text(widest));
+    CHECK(back.has_value() && std::any_cast<long double>(back) == widest);
+    // Past the range of a double, but inside an 80-bit long double where there is one.
+    CHECK(wide.parse("1e400").has_value() == (std::numeric_limits<long double>::max_exponent10 > 400));
+
+    // No text form, and no property.
+    CHECK(!registry::get<S>("pt").parse("1 2").has_value());
+    CHECK(!registry::get<S>("nope").parse("1").has_value());
+}
+
 struct Wide { int v = 0; };
 
 // Many names of every length, so the name table grows several times and
@@ -835,6 +1138,9 @@ int main() {
     test_named_classes();
     test_object_ref();
     test_any();
+    test_bound_property();
+    test_parse();
+    test_parse_in_comma_locale();
 
     registry::Clear();
     CHECK(!registry::get<S>("i"));
